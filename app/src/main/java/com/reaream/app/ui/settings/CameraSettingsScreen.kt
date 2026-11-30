@@ -7,15 +7,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.reaream.app.camera.getVideoStabilizationSupport
 import com.reaream.app.data.model.CameraSettings
+import com.reaream.app.data.model.VideoSourceMode
 import com.reaream.app.data.model.VideoStabilizationMode
+import com.reaream.app.streaming.ingest.IngestAddresses
+import com.reaream.app.streaming.ingest.RtmpIngestStatus
 import com.reaream.app.ui.Screen
 import java.util.Locale
 
@@ -25,6 +33,7 @@ fun CameraSettingsScreen(
     camera: CameraSettings,
     onBack: () -> Unit,
     onUpdate: (CameraSettings) -> Unit,
+    rtmpIngestStatus: RtmpIngestStatus = RtmpIngestStatus(),
 ) {
     val context = LocalContext.current
     val cameraManager = remember(context) {
@@ -74,6 +83,10 @@ fun CameraSettingsScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState()),
         ) {
+            VideoSourceSection(camera, rtmpIngestStatus, onUpdate)
+
+            HorizontalDivider()
+
             SwitchItem(
                 title = "Use Front Camera",
                 subtitle = "Use the front-facing camera by default",
@@ -165,6 +178,84 @@ fun SwitchItem(
                 enabled = enabled,
                 onCheckedChange = onCheckedChange,
             )
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VideoSourceSection(
+    camera: CameraSettings,
+    status: RtmpIngestStatus,
+    onUpdate: (CameraSettings) -> Unit,
+) {
+    ListItem(
+        headlineContent = { Text("Video Source") },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (camera.videoSource == VideoSourceMode.RTMP_RECEIVE) {
+                        "Receive RTMP from an external camera (e.g. DJI Osmo Action) " +
+                            "connected to this phone's hotspot, and restream it with widgets"
+                    } else {
+                        "Use this phone's camera"
+                    },
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    VideoSourceMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = camera.videoSource == mode,
+                            onClick = { onUpdate(camera.copy(videoSource = mode)) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = VideoSourceMode.entries.size,
+                            ),
+                        ) {
+                            Text(mode.displayName)
+                        }
+                    }
+                }
+            }
+        },
+    )
+
+    if (camera.videoSource != VideoSourceMode.RTMP_RECEIVE) return
+
+    var portText by remember(camera.rtmpReceivePort) { mutableStateOf(camera.rtmpReceivePort.toString()) }
+    val parsedPort = portText.toIntOrNull()
+    val portValid = parsedPort != null && parsedPort in IngestAddresses.MIN_PORT..IngestAddresses.MAX_PORT
+    ListItem(
+        headlineContent = { Text("RTMP Receive Port") },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = portText,
+                    onValueChange = { value ->
+                        portText = value.filter(Char::isDigit).take(5)
+                        val port = portText.toIntOrNull()
+                        if (port != null && port in IngestAddresses.MIN_PORT..IngestAddresses.MAX_PORT) {
+                            onUpdate(camera.copy(rtmpReceivePort = port))
+                        }
+                    },
+                    singleLine = true,
+                    isError = !portValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = {
+                        Text("${IngestAddresses.MIN_PORT}-${IngestAddresses.MAX_PORT} (default ${IngestAddresses.DEFAULT_PORT})")
+                    },
+                )
+                val urls = status.urls
+                if (urls.isEmpty()) {
+                    Text("Turn on the hotspot and connect the camera to it to see the receive URL")
+                } else {
+                    Text("Set this as the camera's RTMP URL:")
+                    urls.forEach { Text(it) }
+                }
+                Text(
+                    "Audio Source switches to RTMP automatically when it was Microphone. " +
+                        "Anyone on the same network can push to this port while it is open.",
+                )
+            }
         },
     )
 }

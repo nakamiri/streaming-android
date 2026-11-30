@@ -1,5 +1,6 @@
 package com.reaream.app.streaming.gl
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,5 +67,17 @@ class GlStreamPipelineTest {
                 displayFrameIntervalNs = 0L,
             )
         )
+    }
+
+    @Test
+    fun `presentation time passes through while increasing`() {
+        assertEquals(0L, nextPresentationTimeNs(candidateNs = 0L, lastPresentationNs = -1L))
+        assertEquals(50_000_000L, nextPresentationTimeNs(candidateNs = 50_000_000L, lastPresentationNs = 16_000_000L))
+    }
+
+    @Test
+    fun `presentation time never goes backwards after a source switch`() {
+        assertEquals(16_000_000L + 1_000_000L, nextPresentationTimeNs(candidateNs = 10_000_000L, lastPresentationNs = 16_000_000L))
+        assertEquals(1_000_000L, nextPresentationTimeNs(candidateNs = -5L, lastPresentationNs = 0L))
     }
 }

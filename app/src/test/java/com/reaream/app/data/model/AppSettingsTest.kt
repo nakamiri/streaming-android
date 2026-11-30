@@ -73,6 +73,27 @@ class AppSettingsTest {
     }
 
     @Test
+    fun `camera settings default to the phone camera`() {
+        val camera = CameraSettings()
+        assertEquals(VideoSourceMode.CAMERA, camera.videoSource)
+        assertEquals(1935, camera.rtmpReceivePort)
+    }
+
+    @Test
+    fun `RTMP receive settings round trip and older JSON still decodes`() {
+        val settings = AppSettings(
+            camera = CameraSettings(videoSource = VideoSourceMode.RTMP_RECEIVE, rtmpReceivePort = 1936),
+            audio = AudioSettings(inputMode = AudioInputMode.RTMP_RECEIVE),
+        )
+        val decoded = json.decodeFromString<AppSettings>(json.encodeToString(settings))
+        assertEquals(settings, decoded)
+
+        val legacy = json.decodeFromString<CameraSettings>("""{"useFrontCamera":true}""")
+        assertEquals(VideoSourceMode.CAMERA, legacy.videoSource)
+        assertEquals(1935, legacy.rtmpReceivePort)
+    }
+
+    @Test
     fun `audio settings defaults`() {
         val audio = AudioSettings()
         assertFalse(audio.muted)

@@ -103,6 +103,7 @@ class StreamingService : Service() {
         val sourceLabel = when (settings.audio.inputMode) {
             AudioInputMode.MICROPHONE -> getString(R.string.stream_notification_source_mic)
             AudioInputMode.TEST_TONE -> getString(R.string.stream_notification_source_tone)
+            AudioInputMode.RTMP_RECEIVE -> getString(R.string.stream_notification_source_rtmp)
         }
         val fallbackText = getString(R.string.stream_notification_text, sourceLabel)
 

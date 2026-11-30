@@ -16,6 +16,11 @@ import com.reaream.app.data.model.*
 import com.reaream.app.service.StreamingService
 import com.reaream.app.streaming.AudioCapture
 import com.reaream.app.streaming.StreamingEngine
+import com.reaream.app.streaming.ingest.IngestVideoSink
+import com.reaream.app.streaming.ingest.RtmpIngestController
+import com.reaream.app.streaming.ingest.RtmpIngestStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -31,6 +36,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val audioCapture = AudioCapture { data, timestamp, inputLevel, outputLevel ->
         streamingEngine.onAudioData(data, timestamp, inputLevel, outputLevel)
     }
+
+    /** Receives RTMP from an external camera (e.g. DJI Osmo Action 4 on the phone's hotspot). */
+    private val rtmpIngest = RtmpIngestController(
+        videoSink = object : IngestVideoSink {
+            override fun acquireIngestSurface(width: Int, height: Int) =
+                streamingEngine.glPipeline.prepareExternalSurface(width, height)
+
+            override fun onIngestSourceSize(width: Int, height: Int) =
+                streamingEngine.glPipeline.updateSourceSize(width, height)
+
+            override fun renderHeldFrame() = streamingEngine.glPipeline.renderHeldFrame()
+        },
+        onPcm = audioCapture::pushExternalPcm,
+    )
+    val rtmpIngestStatus: StateFlow<RtmpIngestStatus> = rtmpIngest.status
+
+    // Server start/stop binds sockets and joins threads: keep it off the main thread, in order.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ingestDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     val youtubeAuthManager = YouTubeAuthManager(application)
     val youtubeApiClient = YouTubeApiClient(youtubeAuthManager)
@@ -92,6 +116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 audioCapture.gain = s.audio.gain
                 audioCapture.inputMode = s.audio.inputMode
                 audioCapture.toneFrequencyHz = s.audio.toneFrequencyHz
+                applyIngestSettings(s)
 
                 val selectedStream = s.streams.getOrNull(s.selectedStreamIndex)
                 if (selectedStream != null && selectedStream != lastObservedSelectedStreamConfig) {
@@ -373,7 +398,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val current = settings.value.audio.inputMode
             val next = when (current) {
                 AudioInputMode.MICROPHONE -> AudioInputMode.TEST_TONE
-                AudioInputMode.TEST_TONE -> AudioInputMode.MICROPHONE
+                AudioInputMode.TEST_TONE -> AudioInputMode.RTMP_RECEIVE
+                AudioInputMode.RTMP_RECEIVE -> AudioInputMode.MICROPHONE
             }
             settingsRepo.update { it.copy(audio = it.audio.copy(inputMode = next)) }
             audioCapture.inputMode = next
@@ -501,7 +527,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateCameraSettings(camera: CameraSettings) {
         viewModelScope.launch {
-            settingsRepo.update { it.copy(camera = camera) }
+            val previousAudioMode = settings.value.audio.inputMode
+            val audioMode = audioModeAfterVideoSourceChange(
+                previousSource = settings.value.camera.videoSource,
+                newSource = camera.videoSource,
+                currentAudioMode = previousAudioMode,
+            )
+            settingsRepo.update {
+                it.copy(camera = camera, audio = it.audio.copy(inputMode = audioMode))
+            }
+            if (audioMode != previousAudioMode) {
+                audioCapture.inputMode = audioMode
+                if (streamState.value.isStreaming) {
+                    restartAudioCaptureForStreaming()
+                }
+            }
+        }
+    }
+
+    private fun applyIngestSettings(s: AppSettings) {
+        val videoFromRtmp = s.camera.videoSource == VideoSourceMode.RTMP_RECEIVE
+        val audioFromRtmp = s.audio.inputMode == AudioInputMode.RTMP_RECEIVE
+        streamingEngine.glPipeline.setExternalSourceMode(videoFromRtmp)
+        val port = s.camera.rtmpReceivePort
+        viewModelScope.launch(ingestDispatcher) {
+            if (videoFromRtmp || audioFromRtmp) {
+                rtmpIngest.start(port, decodeVideo = videoFromRtmp, decodeAudio = audioFromRtmp)
+            } else if (rtmpIngest.isRunning) {
+                rtmpIngest.stop()
+            }
         }
     }
 
@@ -550,6 +604,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         stopStreamingResources()
+        rtmpIngest.stop()
         streamingEngine.release()
         audioCapture.release()
         chatManager.release()
@@ -628,6 +683,7 @@ private fun buildNotificationStatusText(
     val source = when (settings.audio.inputMode) {
         AudioInputMode.MICROPHONE -> "Mic"
         AudioInputMode.TEST_TONE -> "Tone"
+        AudioInputMode.RTMP_RECEIVE -> "RTMP"
     }
     return when {
         state.reconnectAttempt > 0 -> {
@@ -661,4 +717,22 @@ sealed class Screen {
     data class StreamEdit(val index: Int) : Screen()
     data object StreamWizard : Screen()
     data object WidgetSettings : Screen()
+}
+
+/**
+ * Switching the video source to RTMP also takes the audio from the camera stream when the
+ * microphone was selected (and back), so the default setup needs one setting.
+ * An explicitly chosen test tone is kept.
+ */
+internal fun audioModeAfterVideoSourceChange(
+    previousSource: VideoSourceMode,
+    newSource: VideoSourceMode,
+    currentAudioMode: AudioInputMode,
+): AudioInputMode = when {
+    previousSource == newSource -> currentAudioMode
+    newSource == VideoSourceMode.RTMP_RECEIVE && currentAudioMode == AudioInputMode.MICROPHONE ->
+        AudioInputMode.RTMP_RECEIVE
+    newSource == VideoSourceMode.CAMERA && currentAudioMode == AudioInputMode.RTMP_RECEIVE ->
+        AudioInputMode.MICROPHONE
+    else -> currentAudioMode
 }

@@ -9,6 +9,7 @@ import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import com.reaream.app.data.model.AudioInputMode
+import com.reaream.app.streaming.ingest.ExternalAudioPacer
 import kotlinx.coroutines.*
 import kotlin.math.PI
 import kotlin.math.sin
@@ -33,6 +34,13 @@ class AudioCapture(
     @Volatile
     var toneFrequencyHz: Int = DEFAULT_TONE_FREQUENCY_HZ
 
+    // RTMP_RECEIVE mode: PCM is pushed from the ingest decoder, silence fills gaps.
+    private val externalLock = Any()
+    private val externalPacer = ExternalAudioPacer(sampleRate = SAMPLE_RATE)
+    private var externalActive = false
+    private var externalFramesCaptured = 0L
+    private var externalStartNs = 0L
+
     fun start(context: android.content.Context): Boolean {
         // Stop any existing capture before starting a new one
         if (audioRecord != null || captureJob != null) {
@@ -52,6 +60,12 @@ class AudioCapture(
         if (inputMode == AudioInputMode.TEST_TONE) {
             startTestToneCapture(bufferSize)
             Log.i(TAG, "Audio capture started")
+            return true
+        }
+
+        if (inputMode == AudioInputMode.RTMP_RECEIVE) {
+            startExternalCapture()
+            Log.i(TAG, "Audio capture started (RTMP receive)")
             return true
         }
 
@@ -104,7 +118,60 @@ class AudioCapture(
         return true
     }
 
+    /**
+     * Feeds 44.1 kHz mono PCM16 received over RTMP. Ignored unless capture is running in
+     * [AudioInputMode.RTMP_RECEIVE] mode.
+     */
+    fun pushExternalPcm(pcm: ByteArray) {
+        val size = pcm.size - (pcm.size % BYTES_PER_FRAME)
+        if (size <= 0) return
+        synchronized(externalLock) {
+            if (!externalActive) return
+            if (externalPacer.shouldDrop(System.nanoTime() - externalStartNs, externalFramesCaptured)) return
+            emitExternalLocked(pcm, size)
+        }
+    }
+
+    private fun startExternalCapture() {
+        synchronized(externalLock) {
+            externalActive = true
+            externalFramesCaptured = 0L
+            externalStartNs = System.nanoTime()
+        }
+        captureJob = scope.launch {
+            while (isActive) {
+                delay(EXTERNAL_SILENCE_CHECK_MS)
+                synchronized(externalLock) {
+                    if (!externalActive) return@synchronized
+                    val frames = externalPacer.silenceFramesNeeded(
+                        System.nanoTime() - externalStartNs,
+                        externalFramesCaptured,
+                    )
+                    if (frames > 0) {
+                        val bytes = (frames.coerceAtMost(MAX_SILENCE_FRAMES) * BYTES_PER_FRAME).toInt()
+                        emitExternalLocked(ByteArray(bytes), bytes)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun emitExternalLocked(pcm: ByteArray, size: Int) {
+        val timestampUs = externalFramesCaptured * MICROS_PER_SECOND / SAMPLE_RATE
+        val inputLevel = calculatePcm16Level(pcm, size)
+        if (isMuted) {
+            onAudioData(ByteArray(size), timestampUs, inputLevel, 0f)
+        } else {
+            val output = applyGain(pcm, size, gain)
+            onAudioData(output, timestampUs, inputLevel, calculatePcm16Level(output, size))
+        }
+        externalFramesCaptured += size / BYTES_PER_FRAME
+    }
+
     fun stop() {
+        synchronized(externalLock) {
+            externalActive = false
+        }
         captureJob?.cancel()
         captureJob = null
         try {
@@ -179,6 +246,8 @@ class AudioCapture(
         private const val DEFAULT_TONE_FREQUENCY_HZ = 1000
         private const val MIN_TONE_FREQUENCY_HZ = 220
         private const val MAX_TONE_FREQUENCY_HZ = 2000
+        private const val EXTERNAL_SILENCE_CHECK_MS = 20L
+        private const val MAX_SILENCE_FRAMES = 44_100L
         private val AUDIO_SOURCES = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,

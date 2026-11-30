@@ -6,4 +6,5 @@
     <string name="stream_notification_text">Streaming is active (%1$s)</string>
     <string name="stream_notification_source_mic">Mic</string>
     <string name="stream_notification_source_tone">Tone</string>
+    <string name="stream_notification_source_rtmp">RTMP</string>
 </resources>

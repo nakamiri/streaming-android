@@ -29,6 +29,7 @@ fun ReareamApp(
     val broadcastPicker by viewModel.broadcastPicker.collectAsStateWithLifecycle()
     val stopConfirmVisible by viewModel.stopConfirmVisible.collectAsStateWithLifecycle()
     val screenBlackoutEnabled by viewModel.screenBlackoutEnabled.collectAsStateWithLifecycle()
+    val rtmpIngestStatus by viewModel.rtmpIngestStatus.collectAsStateWithLifecycle()
 
     // Handle system back: go to previous screen instead of exiting app
     BackHandler(enabled = currentScreen !is Screen.Stream) {
@@ -78,6 +79,7 @@ fun ReareamApp(
                 stopConfirmVisible = stopConfirmVisible,
                 onConfirmStop = viewModel::confirmStop,
                 onDismissStopConfirm = viewModel::dismissStopConfirm,
+                rtmpIngestStatus = rtmpIngestStatus,
             )
 
             is Screen.Settings -> SettingsScreen(
@@ -108,6 +110,7 @@ fun ReareamApp(
                 camera = settings.camera,
                 onBack = viewModel::navigateBack,
                 onUpdate = viewModel::updateCameraSettings,
+                rtmpIngestStatus = rtmpIngestStatus,
             )
 
             is Screen.AudioSettings -> AudioSettingsScreen(
