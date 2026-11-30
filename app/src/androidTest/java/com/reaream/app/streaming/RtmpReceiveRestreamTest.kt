@@ -1,7 +1,13 @@
 package com.reaream.app.streaming
 
+import android.graphics.PixelFormat
+import android.hardware.HardwareBuffer
+import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -87,9 +93,34 @@ class RtmpReceiveRestreamTest {
     private val outputPort = freePort()
     private val youtube = RtmpIngestServer(outputPort, recorder, object : RtmpIngestServer.Callbacks {})
 
+    /** Stands in for the preview on the stream screen; the pipeline starts the encoder from it. */
+    private val displayThread = HandlerThread("TestDisplay").also { it.start() }
+    private val display = newDisplayReader().also { reader ->
+        reader.setOnImageAvailableListener(
+            { it.acquireLatestImage()?.close() },
+            Handler(displayThread.looper),
+        )
+    }
+
+    private fun newDisplayReader(): ImageReader =
+        if (Build.VERSION.SDK_INT >= 29) {
+            ImageReader.newInstance(
+                DISPLAY_WIDTH,
+                DISPLAY_HEIGHT,
+                PixelFormat.RGBA_8888,
+                3,
+                HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_CPU_READ_RARELY,
+            )
+        } else {
+            ImageReader.newInstance(DISPLAY_WIDTH, DISPLAY_HEIGHT, PixelFormat.RGBA_8888, 3)
+        }
+
     @After
     fun tearDown() {
+        engine.glPipeline.detachDisplaySurface()
         engine.release()
+        display.close()
+        displayThread.quitSafely()
         audioCapture.release()
         ingest.stop()
         youtube.stop()
@@ -100,8 +131,9 @@ class RtmpReceiveRestreamTest {
         val camera = SyntheticCamera(durationSeconds = 5)
         camera.encode()
 
-        // Same order as the app: input settings, audio capture, then streaming.
+        // Same order as the app: preview, input settings, audio capture, then streaming.
         youtube.start()
+        engine.glPipeline.attachDisplaySurface(display.surface, DISPLAY_WIDTH, DISPLAY_HEIGHT)
         engine.glPipeline.setExternalSourceMode(true)
         ingest.start(receivePort, decodeVideo = true, decodeAudio = true)
         audioCapture.inputMode = AudioInputMode.RTMP_RECEIVE
@@ -280,10 +312,22 @@ class RtmpReceiveRestreamTest {
     private fun waitUntil(description: String, timeoutMs: Long, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!condition()) {
-            if (System.currentTimeMillis() > deadline) fail("Timed out waiting for $description")
+            if (System.currentTimeMillis() > deadline) {
+                fail("Timed out waiting for $description; ${snapshot()}")
+            }
             Thread.sleep(20)
         }
     }
 
+    private fun snapshot(): String = synchronized(recorder) {
+        "engine=${engine.state.value}, ingest=${ingest.status.value}, " +
+            "published=${recorder.published}, video=${recorder.video.size}, audio=${recorder.audio.size}"
+    }
+
     private fun freePort(): Int = ServerSocket(0).use { it.localPort }
+
+    private companion object {
+        const val DISPLAY_WIDTH = 640
+        const val DISPLAY_HEIGHT = 360
+    }
 }
