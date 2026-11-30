@@ -1,0 +1,289 @@
+package com.reaream.app.streaming
+
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.view.Surface
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.reaream.app.data.model.AudioInputMode
+import com.reaream.app.data.model.Resolution
+import com.reaream.app.data.model.StreamConfig
+import com.reaream.app.data.model.StreamProtocol
+import com.reaream.app.data.model.VideoCodec
+import com.reaream.app.streaming.ingest.FlvAudioPacket
+import com.reaream.app.streaming.ingest.FlvVideoPacket
+import com.reaream.app.streaming.ingest.IngestVideoCodec
+import com.reaream.app.streaming.ingest.IngestVideoSink
+import com.reaream.app.streaming.ingest.RtmpIngestController
+import com.reaream.app.streaming.ingest.RtmpIngestServer
+import com.reaream.app.streaming.ingest.RtmpIngestStatus
+import com.reaream.app.streaming.ingest.RtmpPublishListener
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.net.ServerSocket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+
+/**
+ * End to end on a real Android runtime: a synthetic camera publishes H.264 + AAC to the
+ * app's receive port, the app decodes it with MediaCodec, composites it in the GL pipeline,
+ * re-encodes it and publishes to a local RTMP server standing in for YouTube.
+ *
+ * The parts are wired exactly like MainViewModel does (without the UI).
+ */
+@RunWith(AndroidJUnit4::class)
+class RtmpReceiveRestreamTest {
+
+    /** What the stand-in for YouTube received. */
+    private class Recorder : RtmpPublishListener {
+        val published = mutableListOf<String>()
+        val video = mutableListOf<Pair<FlvVideoPacket, Long>>()
+        val audio = mutableListOf<Pair<FlvAudioPacket, Long>>()
+
+        override fun onPublishStart(app: String, streamName: String) {
+            synchronized(this) { published += "$app/$streamName" }
+        }
+
+        override fun onVideo(packet: FlvVideoPacket, timestampMs: Long) {
+            synchronized(this) { video += packet to timestampMs }
+        }
+
+        override fun onAudio(packet: FlvAudioPacket, timestampMs: Long) {
+            synchronized(this) { audio += packet to timestampMs }
+        }
+
+        fun videoFrames() = synchronized(this) { video.filter { it.first is FlvVideoPacket.Frame } }
+        fun audioFrames() = synchronized(this) { audio.filter { it.first is FlvAudioPacket.AacFrame } }
+        fun videoConfig() = synchronized(this) { video.firstNotNullOfOrNull { it.first as? FlvVideoPacket.Config } }
+        fun audioConfig() = synchronized(this) { audio.firstNotNullOfOrNull { it.first as? FlvAudioPacket.AacConfig } }
+    }
+
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val recorder = Recorder()
+    private val engine = StreamingEngine()
+    private val audioCapture = AudioCapture { data, timestamp, inputLevel, outputLevel ->
+        engine.onAudioData(data, timestamp, inputLevel, outputLevel)
+    }
+    private val ingest = RtmpIngestController(
+        videoSink = object : IngestVideoSink {
+            override fun acquireIngestSurface(width: Int, height: Int): Surface? =
+                engine.glPipeline.prepareExternalSurface(width, height)
+
+            override fun onIngestSourceSize(width: Int, height: Int) =
+                engine.glPipeline.updateSourceSize(width, height)
+
+            override fun renderHeldFrame() = engine.glPipeline.renderHeldFrame()
+        },
+        onPcm = audioCapture::pushExternalPcm,
+        addressProvider = { emptyList() },
+    )
+    private val receivePort = freePort()
+    private val outputPort = freePort()
+    private val youtube = RtmpIngestServer(outputPort, recorder, object : RtmpIngestServer.Callbacks {})
+
+    @After
+    fun tearDown() {
+        engine.release()
+        audioCapture.release()
+        ingest.stop()
+        youtube.stop()
+    }
+
+    @Test
+    fun receivedCameraStreamIsCompositedAndRestreamed() {
+        val camera = SyntheticCamera(durationSeconds = 5)
+        camera.encode()
+
+        // Same order as the app: input settings, audio capture, then streaming.
+        youtube.start()
+        engine.glPipeline.setExternalSourceMode(true)
+        ingest.start(receivePort, decodeVideo = true, decodeAudio = true)
+        audioCapture.inputMode = AudioInputMode.RTMP_RECEIVE
+        assertTrue(audioCapture.start(context))
+        engine.startStreaming(
+            StreamConfig(
+                url = "rtmp://127.0.0.1:$outputPort/live",
+                streamKey = "restream",
+                protocol = StreamProtocol.RTMP,
+                videoBitrate = 2_000,
+                resolution = Resolution.HD_720,
+                fps = 30,
+                videoCodec = VideoCodec.H264,
+            ),
+        )
+
+        // Before the camera connects, held (black) frames already start the outgoing stream.
+        waitUntil("outgoing stream before the camera connects", 20_000) {
+            engine.state.value.isStreaming && recorder.videoConfig() != null
+        }
+        assertEquals(listOf("live/restream"), synchronized(recorder) { recorder.published.toList() })
+
+        var receivingSeen = false
+        camera.publish("rtmp://127.0.0.1:$receivePort/live/osmo") {
+            val status = ingest.status.value
+            if (status.phase == RtmpIngestStatus.Phase.RECEIVING && status.videoDescription != null) {
+                receivingSeen = true
+            }
+        }
+        assertTrue("receive status never showed incoming video", receivingSeen)
+
+        waitUntil("camera disconnect", 10_000) { ingest.status.value.phase == RtmpIngestStatus.Phase.WAITING }
+        // The outgoing stream keeps running on the held picture after the camera leaves.
+        val framesAfterDisconnect = recorder.videoFrames().size
+        Thread.sleep(2_000)
+        assertTrue(
+            "no frames after the camera disconnected",
+            recorder.videoFrames().size > framesAfterDisconnect,
+        )
+        assertNull("engine error: ${engine.state.value.error}", engine.state.value.error)
+
+        // Outgoing video: H.264, key frames, timestamps never going backwards.
+        val videoConfig = checkNotNull(recorder.videoConfig())
+        assertEquals(IngestVideoCodec.H264, videoConfig.codec)
+        val videoFrames = recorder.videoFrames()
+        assertTrue("only ${videoFrames.size} video frames", videoFrames.size >= 60)
+        assertTrue(videoFrames.any { (it.first as FlvVideoPacket.Frame).isKeyFrame })
+        videoFrames.map { it.second }.zipWithNext().forEach { (a, b) ->
+            assertTrue("video timestamp went back: $a -> $b", b >= a)
+        }
+
+        // Outgoing audio: AAC 44.1 kHz with the camera's tone in it, not only filled silence.
+        val audioConfig = checkNotNull(recorder.audioConfig()) { "no AAC config sent" }
+        assertEquals(44_100, audioConfig.sampleRate)
+        val audioFrames = recorder.audioFrames()
+        assertTrue("only ${audioFrames.size} audio frames", audioFrames.size >= 150)
+        audioFrames.map { it.second }.zipWithNext().forEach { (a, b) ->
+            assertTrue("audio timestamp went back: $a -> $b", b >= a)
+        }
+
+        // The camera's picture made it through decode -> GL -> encode (held frames alone are black).
+        val lumas = decodeLuma(videoConfig, videoFrames)
+        val bright = lumas.count { it > camera.pictureLuma * 0.6 }
+        assertTrue("only $bright of ${lumas.size} decoded frames show the camera picture: $lumas", bright >= 30)
+
+        val levels = decodeAudioRms(audioConfig, audioFrames)
+        val loud = levels.count { it > 0.15 }
+        assertTrue("only $loud of ${levels.size} audio frames carry the camera tone", loud >= 80)
+    }
+
+    /** Average luma of each decoded output frame. */
+    private fun decodeLuma(
+        config: FlvVideoPacket.Config,
+        frames: List<Pair<FlvVideoPacket, Long>>,
+    ): List<Double> {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720).apply {
+            config.csd.forEachIndexed { i, csd -> setByteBuffer("csd-$i", ByteBuffer.wrap(csd)) }
+        }
+        val inputs = frames.map { (packet, ts) ->
+            val frame = packet as FlvVideoPacket.Frame
+            frame.annexB to (ts + frame.compositionTimeMs) * 1000L
+        }
+        val lumas = mutableListOf<Double>()
+        runDecoder(format, inputs) { codec, index, _ ->
+            codec.getOutputImage(index)?.use { image ->
+                val plane = image.planes[0]
+                var sum = 0L
+                var count = 0
+                for (y in 0 until image.height step 8) {
+                    for (x in 0 until image.width step 8) {
+                        sum += plane.buffer.get(y * plane.rowStride + x * plane.pixelStride).toInt() and 0xFF
+                        count++
+                    }
+                }
+                lumas += sum.toDouble() / count
+            }
+        }
+        return lumas
+    }
+
+    /** RMS level (0..1) of each decoded AAC frame. */
+    private fun decodeAudioRms(
+        config: FlvAudioPacket.AacConfig,
+        frames: List<Pair<FlvAudioPacket, Long>>,
+    ): List<Double> {
+        val format = MediaFormat.createAudioFormat(
+            MediaFormat.MIMETYPE_AUDIO_AAC,
+            config.sampleRate,
+            config.channelCount,
+        ).apply {
+            setByteBuffer("csd-0", ByteBuffer.wrap(config.audioSpecificConfig))
+        }
+        val inputs = frames.map { (packet, ts) -> (packet as FlvAudioPacket.AacFrame).data to ts * 1000L }
+        val levels = mutableListOf<Double>()
+        runDecoder(format, inputs) { codec, index, info ->
+            val pcm = codec.getOutputBuffer(index)!!.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            pcm.position(info.offset)
+            pcm.limit(info.offset + info.size)
+            val samples = pcm.asShortBuffer()
+            if (samples.remaining() > 0) {
+                var sum = 0.0
+                val n = samples.remaining()
+                while (samples.hasRemaining()) {
+                    val s = samples.get() / 32768.0
+                    sum += s * s
+                }
+                levels += sqrt(sum / n)
+            }
+        }
+        return levels
+    }
+
+    private fun runDecoder(
+        format: MediaFormat,
+        inputs: List<Pair<ByteArray, Long>>,
+        onOutput: (MediaCodec, Int, MediaCodec.BufferInfo) -> Unit,
+    ) {
+        val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        try {
+            var next = 0
+            var eosSent = false
+            val info = MediaCodec.BufferInfo()
+            val deadline = System.currentTimeMillis() + 60_000
+            while (System.currentTimeMillis() < deadline) {
+                if (!eosSent) {
+                    val index = codec.dequeueInputBuffer(5_000)
+                    if (index >= 0) {
+                        if (next < inputs.size) {
+                            val (data, ptsUs) = inputs[next++]
+                            val buffer = codec.getInputBuffer(index)!!
+                            buffer.clear()
+                            buffer.put(data)
+                            codec.queueInputBuffer(index, 0, data.size, ptsUs, 0)
+                        } else {
+                            codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            eosSent = true
+                        }
+                    }
+                }
+                val out = codec.dequeueOutputBuffer(info, 5_000)
+                if (out >= 0) {
+                    if (info.size > 0) onOutput(codec, out, info)
+                    codec.releaseOutputBuffer(out, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                }
+            }
+            fail("decoder did not finish")
+        } finally {
+            codec.stop()
+            codec.release()
+        }
+    }
+
+    private fun waitUntil(description: String, timeoutMs: Long, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition()) {
+            if (System.currentTimeMillis() > deadline) fail("Timed out waiting for $description")
+            Thread.sleep(20)
+        }
+    }
+
+    private fun freePort(): Int = ServerSocket(0).use { it.localPort }
+}
