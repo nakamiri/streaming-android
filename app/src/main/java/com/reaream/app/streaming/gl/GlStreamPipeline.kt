@@ -411,8 +411,9 @@ class GlStreamPipeline(
             st.updateTexImage()
             if (external) externalFrameReceived = true
         }
-        if (!hasEncoder && !hasDisplay) return
 
+        // Fire before the no-surface check: the encoder must be able to start while no
+        // preview is attached (stream started before the screen shows, or in the background).
         val rotation = if (external) 0 else cameraRotation
         if (!hasEncoder && !firstFrameCallbackFired) {
             val callback = onFirstFrameReady
@@ -421,6 +422,7 @@ class GlStreamPipeline(
                 callback(if (external) encoderOrientationForSource(sourceWidth, sourceHeight) else rotation)
             }
         }
+        if (!hasEncoder && !hasDisplay) return
 
         st.getTransformMatrix(texMatrix)
         val drawSource = !external || externalFrameReceived

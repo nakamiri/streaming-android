@@ -93,7 +93,7 @@ class RtmpReceiveRestreamTest {
     private val outputPort = freePort()
     private val youtube = RtmpIngestServer(outputPort, recorder, object : RtmpIngestServer.Callbacks {})
 
-    /** Stands in for the preview on the stream screen; the pipeline starts the encoder from it. */
+    /** Stands in for the preview on the stream screen. */
     private val displayThread = HandlerThread("TestDisplay").also { it.start() }
     private val display = newDisplayReader().also { reader ->
         reader.setOnImageAvailableListener(
@@ -126,14 +126,26 @@ class RtmpReceiveRestreamTest {
         youtube.stop()
     }
 
+    /** As on the stream screen: the preview is showing while streaming. */
     @Test
-    fun receivedCameraStreamIsCompositedAndRestreamed() {
+    fun receivedCameraStreamIsCompositedAndRestreamed() = restream(withPreview = true)
+
+    /**
+     * No preview at all, as when streaming starts before the screen is shown or with the
+     * app in the background. The encoder must still start and the stream must go out.
+     */
+    @Test
+    fun restreamsWithoutPreview() = restream(withPreview = false)
+
+    private fun restream(withPreview: Boolean) {
         val camera = SyntheticCamera(durationSeconds = 5)
         camera.encode()
 
         // Same order as the app: preview, input settings, audio capture, then streaming.
         youtube.start()
-        engine.glPipeline.attachDisplaySurface(display.surface, DISPLAY_WIDTH, DISPLAY_HEIGHT)
+        if (withPreview) {
+            engine.glPipeline.attachDisplaySurface(display.surface, DISPLAY_WIDTH, DISPLAY_HEIGHT)
+        }
         engine.glPipeline.setExternalSourceMode(true)
         ingest.start(receivePort, decodeVideo = true, decodeAudio = true)
         audioCapture.inputMode = AudioInputMode.RTMP_RECEIVE
