@@ -51,6 +51,9 @@ class RtmpChunkReader(private val input: InputStream) {
 
     private val states = HashMap<Int, ChunkStreamState>()
 
+    /** Bytes allocated for messages that are still being reassembled, across all chunk streams. */
+    private var pendingBytes = 0L
+
     /** Incoming chunk size, updated when the peer sends Set Chunk Size. */
     var chunkSize: Int = DEFAULT_CHUNK_SIZE
         set(value) {
@@ -64,10 +67,7 @@ class RtmpChunkReader(private val input: InputStream) {
 
     /** Drops a partially received message (Abort message). */
     fun abort(chunkStreamId: Int) {
-        states[chunkStreamId]?.let {
-            it.buffer = null
-            it.filled = 0
-        }
+        states[chunkStreamId]?.let { dropBuffer(it) }
     }
 
     /**
@@ -96,8 +96,7 @@ class RtmpChunkReader(private val input: InputStream) {
             var startsMessage = state.filled == 0
             if (fmt != 3 && !startsMessage) {
                 // A new header arrived mid-message: the peer abandoned the previous message.
-                state.buffer = null
-                state.filled = 0
+                dropBuffer(state)
                 startsMessage = true
             }
 
@@ -139,8 +138,14 @@ class RtmpChunkReader(private val input: InputStream) {
                 throw IOException("RTMP message too large: ${state.length}")
             }
             if (startsMessage) {
+                // Buffers are allocated up front from the declared length, so cap what a peer
+                // can make us hold by starting many large messages on different chunk streams.
+                if (pendingBytes + state.length > MAX_PENDING_BYTES) {
+                    throw IOException("Too much unfinished RTMP data (${pendingBytes + state.length} bytes)")
+                }
                 state.buffer = ByteArray(state.length)
                 state.filled = 0
+                pendingBytes += state.length
             }
             val buffer = state.buffer ?: throw IOException("Chunk stream $chunkStreamId has no message buffer")
 
@@ -149,8 +154,7 @@ class RtmpChunkReader(private val input: InputStream) {
             state.filled += toRead
 
             if (state.filled >= state.length) {
-                state.buffer = null
-                state.filled = 0
+                dropBuffer(state)
                 return RtmpMessage(
                     chunkStreamId = chunkStreamId,
                     typeId = state.typeId,
@@ -160,6 +164,12 @@ class RtmpChunkReader(private val input: InputStream) {
                 )
             }
         }
+    }
+
+    private fun dropBuffer(state: ChunkStreamState) {
+        state.buffer?.let { pendingBytes -= it.size }
+        state.buffer = null
+        state.filled = 0
     }
 
     private fun readFully(target: ByteArray, offset: Int, length: Int) {
@@ -189,7 +199,9 @@ class RtmpChunkReader(private val input: InputStream) {
     companion object {
         const val DEFAULT_CHUNK_SIZE = 128
         const val MAX_CHUNK_SIZE = 0x7FFFFFFF
-        const val MAX_MESSAGE_SIZE = 16 * 1024 * 1024
+        /** Larger than any camera key frame we expect; the decoder input buffer is 4 MiB. */
+        const val MAX_MESSAGE_SIZE = 8 * 1024 * 1024
+        const val MAX_PENDING_BYTES = 32L * 1024 * 1024
         private const val EXTENDED_TIMESTAMP_MARKER = 0xFFFFFFL
     }
 }

@@ -12,8 +12,6 @@ import com.reaream.app.data.model.AudioInputMode
 import com.reaream.app.streaming.ingest.ExternalAudioPacer
 import kotlinx.coroutines.*
 import kotlin.math.PI
-import kotlin.math.sin
-import kotlin.math.roundToInt
 
 class AudioCapture(
     private val onAudioData: (ByteArray, Long, Float, Float) -> Unit,
@@ -35,11 +33,15 @@ class AudioCapture(
     var toneFrequencyHz: Int = DEFAULT_TONE_FREQUENCY_HZ
 
     // RTMP_RECEIVE mode: PCM is pushed from the ingest decoder, silence fills gaps.
-    private val externalLock = Any()
-    private val externalPacer = ExternalAudioPacer(sampleRate = SAMPLE_RATE)
-    private var externalActive = false
-    private var externalFramesCaptured = 0L
-    private var externalStartNs = 0L
+    private val externalFeed = ExternalPcmFeed(
+        sampleRate = SAMPLE_RATE,
+        pacer = ExternalAudioPacer(sampleRate = SAMPLE_RATE),
+        nanoTime = System::nanoTime,
+        isMuted = { isMuted },
+        gain = { gain },
+        onAudioData = onAudioData,
+        maxSilenceFrames = MAX_SILENCE_FRAMES,
+    )
 
     fun start(context: android.content.Context): Boolean {
         // Stop any existing capture before starting a new one
@@ -123,55 +125,21 @@ class AudioCapture(
      * [AudioInputMode.RTMP_RECEIVE] mode.
      */
     fun pushExternalPcm(pcm: ByteArray) {
-        val size = pcm.size - (pcm.size % BYTES_PER_FRAME)
-        if (size <= 0) return
-        synchronized(externalLock) {
-            if (!externalActive) return
-            if (externalPacer.shouldDrop(System.nanoTime() - externalStartNs, externalFramesCaptured)) return
-            emitExternalLocked(pcm, size)
-        }
+        externalFeed.push(pcm)
     }
 
     private fun startExternalCapture() {
-        synchronized(externalLock) {
-            externalActive = true
-            externalFramesCaptured = 0L
-            externalStartNs = System.nanoTime()
-        }
+        externalFeed.start()
         captureJob = scope.launch {
             while (isActive) {
                 delay(EXTERNAL_SILENCE_CHECK_MS)
-                synchronized(externalLock) {
-                    if (!externalActive) return@synchronized
-                    val frames = externalPacer.silenceFramesNeeded(
-                        System.nanoTime() - externalStartNs,
-                        externalFramesCaptured,
-                    )
-                    if (frames > 0) {
-                        val bytes = (frames.coerceAtMost(MAX_SILENCE_FRAMES) * BYTES_PER_FRAME).toInt()
-                        emitExternalLocked(ByteArray(bytes), bytes)
-                    }
-                }
+                externalFeed.fillSilence()
             }
         }
     }
 
-    private fun emitExternalLocked(pcm: ByteArray, size: Int) {
-        val timestampUs = externalFramesCaptured * MICROS_PER_SECOND / SAMPLE_RATE
-        val inputLevel = calculatePcm16Level(pcm, size)
-        if (isMuted) {
-            onAudioData(ByteArray(size), timestampUs, inputLevel, 0f)
-        } else {
-            val output = applyGain(pcm, size, gain)
-            onAudioData(output, timestampUs, inputLevel, calculatePcm16Level(output, size))
-        }
-        externalFramesCaptured += size / BYTES_PER_FRAME
-    }
-
     fun stop() {
-        synchronized(externalLock) {
-            externalActive = false
-        }
+        externalFeed.stop()
         captureJob?.cancel()
         captureJob = null
         try {
@@ -259,65 +227,4 @@ private fun audioSourceName(audioSource: Int): String = when (audioSource) {
     MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
     MediaRecorder.AudioSource.MIC -> "MIC"
     else -> audioSource.toString()
-}
-
-internal data class GeneratedTonePcm(
-    val pcm: ByteArray,
-    val nextPhase: Double,
-)
-
-internal fun calculatePcm16Level(source: ByteArray, size: Int): Float {
-    if (size <= 1) return 0f
-    var sumSquares = 0.0
-    var samples = 0
-    var index = 0
-    while (index + 1 < size) {
-        val sample = ((source[index + 1].toInt() shl 8) or (source[index].toInt() and 0xFF)).toShort().toInt()
-        sumSquares += sample.toDouble() * sample.toDouble()
-        samples++
-        index += 2
-    }
-    if (samples == 0) return 0f
-    val rms = kotlin.math.sqrt(sumSquares / samples)
-    return (rms / Short.MAX_VALUE).toFloat().coerceIn(0f, 1f)
-}
-
-internal fun generateTonePcm16(
-    size: Int,
-    gain: Float,
-    angularStep: Double,
-    phase: Double,
-): GeneratedTonePcm {
-    val output = ByteArray(size)
-    val amplitude = (Short.MAX_VALUE * 0.25f * gain.coerceAtLeast(0f)).roundToInt()
-    var currentPhase = phase
-    var index = 0
-    while (index + 1 < size) {
-        val sample = (sin(currentPhase) * amplitude)
-            .roundToInt()
-            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-        output[index] = (sample and 0xFF).toByte()
-        output[index + 1] = ((sample shr 8) and 0xFF).toByte()
-        currentPhase += angularStep
-        if (currentPhase >= 2.0 * PI) currentPhase -= 2.0 * PI
-        index += 2
-    }
-    return GeneratedTonePcm(output, currentPhase)
-}
-
-internal fun applyGain(source: ByteArray, size: Int, gain: Float): ByteArray {
-    val output = source.copyOf(size)
-    if (gain == 1f) return output
-
-    var index = 0
-    while (index + 1 < size) {
-        val sample = ((output[index + 1].toInt() shl 8) or (output[index].toInt() and 0xFF)).toShort().toInt()
-        val scaled = (sample * gain)
-            .roundToInt()
-            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-        output[index] = (scaled and 0xFF).toByte()
-        output[index + 1] = ((scaled shr 8) and 0xFF).toByte()
-        index += 2
-    }
-    return output
 }

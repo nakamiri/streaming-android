@@ -65,9 +65,7 @@ class GlStreamPipeline(
     private var encoderEglSurface: EGLSurface? = null
     @Volatile var encW: Int = 0
     @Volatile var encH: Int = 0
-    @Volatile private var baseTimestampNs: Long = -1L
-    private var lastPresentationNs: Long = -1L
-    private var rebaseTimestamps = false
+    private val encoderTimeline = EncoderTimeline(REBASE_GAP_NS)
 
     // External (decoder) source state, GL thread only except the volatile flag
     @Volatile private var externalSource: Boolean = false
@@ -166,7 +164,7 @@ class GlStreamPipeline(
             externalSource = enabled
             externalFrameReceived = false
             lastExternalTimestampNs = Long.MIN_VALUE
-            rebaseTimestamps = true
+            encoderTimeline.requestRebase()
             if (enabled) {
                 sourceWidth = 0
                 sourceHeight = 0
@@ -231,9 +229,7 @@ class GlStreamPipeline(
             encoderEglSurface = eglCore.createWindowSurface(surface)
             encW = width
             encH = height
-            baseTimestampNs = -1L
-            lastPresentationNs = -1L
-            rebaseTimestamps = false
+            encoderTimeline.reset()
             Log.i(TAG, "Encoder surface attached: ${width}x${height}")
         }
     }
@@ -249,9 +245,7 @@ class GlStreamPipeline(
             }
             encW = 0
             encH = 0
-            baseTimestampNs = -1L
-            lastPresentationNs = -1L
-            rebaseTimestamps = false
+            encoderTimeline.reset()
             uploadedOverlayVersion = -1
             onFirstFrameReady = null
             firstFrameCallbackFired = false
@@ -446,15 +440,7 @@ class GlStreamPipeline(
             val encoderSurface = encoderEglSurface ?: return
             eglCore.makeCurrent(encoderSurface)
             drawScene(texMatrix, overlay, overlayVersion, encW, encH, rotation, mirror = false, drawSource)
-            if (baseTimestampNs < 0) {
-                baseTimestampNs = frameTimestampNs
-            } else if (rebaseTimestamps) {
-                // Input switched clocks (camera <-> decoder): continue right after the last frame.
-                baseTimestampNs = frameTimestampNs - lastPresentationNs - REBASE_GAP_NS
-            }
-            rebaseTimestamps = false
-            val presentationNs = nextPresentationTimeNs(frameTimestampNs - baseTimestampNs, lastPresentationNs)
-            lastPresentationNs = presentationNs
+            val presentationNs = encoderTimeline.presentationTimeNs(frameTimestampNs)
             val eglDisplay = eglCore.eglDisplay ?: return
             EGLExt.eglPresentationTimeANDROID(
                 eglDisplay,
@@ -747,15 +733,3 @@ internal fun shouldRenderDisplayFrame(
     return frameTimestampNs - lastDisplayRenderTimestampNs >=
         displayFrameIntervalNs
 }
-
-/** Keeps encoder presentation times strictly increasing (input clocks can step back on a source switch). */
-internal fun nextPresentationTimeNs(candidateNs: Long, lastPresentationNs: Long): Long {
-    val nonNegative = candidateNs.coerceAtLeast(0L)
-    return if (lastPresentationNs >= 0L && nonNegative <= lastPresentationNs) {
-        lastPresentationNs + MIN_PRESENTATION_STEP_NS
-    } else {
-        nonNegative
-    }
-}
-
-private const val MIN_PRESENTATION_STEP_NS = 1_000_000L

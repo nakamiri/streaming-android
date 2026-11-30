@@ -46,26 +46,53 @@ data class RtmpIngestStatus(
  * While no video arrives (camera not connected yet, Wi-Fi hiccup) the last picture is
  * re-rendered at a low rate so the outgoing YouTube stream does not stall.
  */
-class RtmpIngestController(
+class RtmpIngestController internal constructor(
     private val videoSink: IngestVideoSink,
     private val onPcm: (ByteArray) -> Unit,
-    private val addressProvider: () -> List<IngestAddresses.InterfaceAddress> = ::systemInterfaceAddresses,
+    private val addressProvider: () -> List<IngestAddresses.InterfaceAddress>,
+    private val decoderFactory: IngestDecoderFactory,
+    private val serverFactory: (port: Int, RtmpPublishListener, RtmpIngestServer.Callbacks) -> RtmpIngestServerHandle,
+    private val logger: IngestLogger,
+    private val nanoTime: () -> Long,
+    /** When false, [tick] is driven by the caller (unit tests) instead of a background thread. */
+    private val autoTick: Boolean,
 ) : RtmpPublishListener, RtmpIngestServer.Callbacks {
+
+    constructor(
+        videoSink: IngestVideoSink,
+        onPcm: (ByteArray) -> Unit,
+        addressProvider: () -> List<IngestAddresses.InterfaceAddress> = ::systemInterfaceAddresses,
+    ) : this(
+        videoSink = videoSink,
+        onPcm = onPcm,
+        addressProvider = addressProvider,
+        decoderFactory = MediaCodecDecoderFactory,
+        serverFactory = { port, listener, callbacks ->
+            RtmpIngestServer(port, listener, callbacks) { AndroidIngestLogger.debug(it) }
+        },
+        logger = AndroidIngestLogger,
+        nanoTime = System::nanoTime,
+        autoTick = true,
+    )
 
     private val _status = MutableStateFlow(RtmpIngestStatus())
     val status: StateFlow<RtmpIngestStatus> = _status.asStateFlow()
 
-    private var server: RtmpIngestServer? = null
+    private var server: RtmpIngestServerHandle? = null
     private var ticker: ScheduledExecutorService? = null
     private var port = IngestAddresses.DEFAULT_PORT
     private var decodeVideo = false
     private var decodeAudio = false
 
     private var metadata: StreamMetadata? = null
-    private var videoDecoder: IngestVideoDecoder? = null
+    private var videoDecoder: IngestDecoder? = null
+    private var videoConfig: FlvVideoPacket.Config? = null
     /** Config whose decoder could not be created yet (e.g. camera still owned the Surface). */
     private var pendingVideoConfig: FlvVideoPacket.Config? = null
-    private var audioDecoder: IngestAudioDecoder? = null
+    private var audioDecoder: IngestDecoder? = null
+    private var audioConfig: FlvAudioPacket.AacConfig? = null
+    /** AAC config whose decoder could not be created; publishers send it only once. */
+    private var pendingAudioConfig: FlvAudioPacket.AacConfig? = null
     private var sourceWidth = 0
     private var sourceHeight = 0
     private val reportedUnsupported = HashSet<String>()
@@ -98,11 +125,13 @@ class RtmpIngestController(
         this.decodeVideo = decodeVideo
         this.decodeAudio = decodeAudio
         _status.value = RtmpIngestStatus(phase = RtmpIngestStatus.Phase.WAITING, port = clamped, urls = currentUrls())
-        val newServer = RtmpIngestServer(clamped, this, this) { Log.d(TAG, it) }
+        val newServer = serverFactory(clamped, this, this)
         server = newServer
         newServer.start()
-        ticker = Executors.newSingleThreadScheduledExecutor { Thread(it, "RtmpIngestTicker") }.also {
-            it.scheduleWithFixedDelay({ tick() }, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS)
+        if (autoTick) {
+            ticker = Executors.newSingleThreadScheduledExecutor { Thread(it, "RtmpIngestTicker") }.also {
+                it.scheduleWithFixedDelay({ tick() }, TICK_MS, TICK_MS, TimeUnit.MILLISECONDS)
+            }
         }
     }
 
@@ -121,7 +150,7 @@ class RtmpIngestController(
     // --- RtmpIngestServer.Callbacks ---
 
     override fun onListening(port: Int) {
-        Log.i(TAG, "RTMP ingest listening on $port")
+        logger.info("RTMP ingest listening on $port")
     }
 
     @Synchronized
@@ -152,7 +181,7 @@ class RtmpIngestController(
 
     @Synchronized
     override fun onServerError(message: String) {
-        Log.e(TAG, message)
+        logger.error(message)
         _status.update { it.copy(phase = RtmpIngestStatus.Phase.ERROR, error = message) }
     }
 
@@ -172,7 +201,7 @@ class RtmpIngestController(
     @Synchronized
     override fun onMetadata(metadata: StreamMetadata) {
         this.metadata = metadata
-        Log.i(TAG, "Publisher metadata: $metadata")
+        logger.info("Publisher metadata: $metadata")
     }
 
     @Synchronized
@@ -182,7 +211,7 @@ class RtmpIngestController(
             is FlvVideoPacket.Config -> configureVideo(packet)
             is FlvVideoPacket.Frame -> {
                 val decoder = videoDecoder ?: return
-                if (decoder.config.codec != packet.codec) return
+                if (videoConfig?.codec != packet.codec) return
                 decoder.submit(
                     EncodedSample(
                         data = packet.annexB,
@@ -226,22 +255,17 @@ class RtmpIngestController(
     // --- internals ---
 
     private fun configureVideo(config: FlvVideoPacket.Config) {
-        if (config.sameAs(videoDecoder?.config)) return
+        if (videoDecoder != null && config.sameAs(videoConfig)) return
         releaseVideoDecoder()
         pendingVideoConfig = config
         val width = metadata?.width ?: sourceWidth.takeIf { it > 0 } ?: DEFAULT_WIDTH
         val height = metadata?.height ?: sourceHeight.takeIf { it > 0 } ?: DEFAULT_HEIGHT
-        val surface = videoSink.acquireIngestSurface(width, height)
-        if (surface == null) {
-            setError("映像の描画先を用意できませんでした")
-            return
-        }
         try {
-            videoDecoder = IngestVideoDecoder.create(
+            val decoder = decoderFactory.createVideo(
                 config = config,
                 widthHint = width,
                 heightHint = height,
-                surface = surface,
+                sink = videoSink,
                 onSourceSize = { w, h ->
                     sourceWidth = w
                     sourceHeight = h
@@ -249,28 +273,37 @@ class RtmpIngestController(
                     _status.update { it.copy(videoDescription = describeVideo(config.codec, w, h)) }
                 },
                 onFrameRendered = {
-                    lastVideoFrameNs = System.nanoTime()
+                    lastVideoFrameNs = nanoTime()
                     framesThisSecond.incrementAndGet()
                 },
             )
+            if (decoder == null) {
+                setError("映像の描画先を用意できませんでした")
+                return
+            }
+            videoDecoder = decoder
+            videoConfig = config
             pendingVideoConfig = null
             _status.update { it.copy(videoDescription = describeVideo(config.codec, width, height), error = null) }
         } catch (e: Exception) {
-            Log.e(TAG, "Video decoder setup failed", e)
+            logger.error("Video decoder setup failed", e)
             setError("映像デコーダを起動できません (${config.codec.name}): ${e.message}")
         }
     }
 
     private fun configureAudio(config: FlvAudioPacket.AacConfig) {
-        if (config.sameAs(audioDecoder?.config)) return
+        if (audioDecoder != null && config.sameAs(audioConfig)) return
         releaseAudioDecoder()
+        pendingAudioConfig = config
         try {
-            audioDecoder = IngestAudioDecoder.create(config, onPcm)
+            audioDecoder = decoderFactory.createAudio(config, onPcm)
+            audioConfig = config
+            pendingAudioConfig = null
             _status.update {
                 it.copy(audioDescription = "AAC ${config.sampleRate / 1000.0}kHz ${config.channelCount}ch")
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Audio decoder setup failed", e)
+            logger.error("Audio decoder setup failed", e)
             setError("音声デコーダを起動できません: ${e.message}")
         }
     }
@@ -278,17 +311,20 @@ class RtmpIngestController(
     private fun releaseVideoDecoder() {
         videoDecoder?.release()
         videoDecoder = null
+        videoConfig = null
         pendingVideoConfig = null
     }
 
     private fun releaseAudioDecoder() {
         audioDecoder?.release()
         audioDecoder = null
+        audioConfig = null
+        pendingAudioConfig = null
     }
 
     private fun reportUnsupported(kind: String, reason: String) {
         if (reportedUnsupported.add("$kind:$reason")) {
-            Log.w(TAG, "Unsupported $kind: $reason")
+            logger.warn("Unsupported $kind: $reason")
             setError("未対応の${kind}形式です: $reason")
         }
     }
@@ -297,9 +333,10 @@ class RtmpIngestController(
         _status.update { it.copy(error = message) }
     }
 
-    private fun tick() {
+    /** Runs every [TICK_MS]: held-frame rendering, fps, URL refresh and decoder recovery. */
+    internal fun tick() {
         try {
-            val now = System.nanoTime()
+            val now = nanoTime()
             if (decodeVideo &&
                 now - lastVideoFrameNs > HOLD_AFTER_NS &&
                 now - lastHeldFrameNs > HOLD_INTERVAL_NS
@@ -315,7 +352,7 @@ class RtmpIngestController(
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Ingest tick failed", e)
+            logger.warn("Ingest tick failed", e)
         }
     }
 
@@ -324,15 +361,20 @@ class RtmpIngestController(
         if (decodeVideo && videoDecoder == null) {
             pendingVideoConfig?.let { configureVideo(it) }
         }
-        videoDecoder?.takeIf { it.failure != null }?.let { failed ->
-            val config = failed.config
-            releaseVideoDecoder()
-            configureVideo(config)
+        if (decodeAudio && audioDecoder == null) {
+            pendingAudioConfig?.let { configureAudio(it) }
         }
-        audioDecoder?.takeIf { it.failure != null }?.let { failed ->
-            val config = failed.config
+        val failedVideoConfig = videoConfig?.takeIf { videoDecoder?.failure != null }
+        if (failedVideoConfig != null) {
+            logger.warn("Video decoder failed, restarting", videoDecoder?.failure)
+            releaseVideoDecoder()
+            configureVideo(failedVideoConfig)
+        }
+        val failedAudioConfig = audioConfig?.takeIf { audioDecoder?.failure != null }
+        if (failedAudioConfig != null) {
+            logger.warn("Audio decoder failed, restarting", audioDecoder?.failure)
             releaseAudioDecoder()
-            configureAudio(config)
+            configureAudio(failedAudioConfig)
         }
     }
 
@@ -340,7 +382,7 @@ class RtmpIngestController(
         try {
             IngestAddresses.rankReceiveAddresses(addressProvider()).map { IngestAddresses.buildUrl(it, port) }
         } catch (e: Exception) {
-            Log.w(TAG, "Could not list network interfaces", e)
+            logger.warn("Could not list network interfaces", e)
             emptyList()
         }
 
@@ -350,7 +392,6 @@ class RtmpIngestController(
     }
 
     companion object {
-        private const val TAG = "RtmpIngest"
         private const val TICK_MS = 100L
         private const val TICKS_PER_SECOND = 10
         private const val HOLD_AFTER_NS = 500_000_000L
@@ -370,3 +411,31 @@ fun systemInterfaceAddresses(): List<IngestAddresses.InterfaceAddress> =
                     address.hostAddress?.let { IngestAddresses.InterfaceAddress(networkInterface.name, it) }
                 }
         }
+
+/** Logging seam so the controller runs in plain JVM unit tests. */
+internal interface IngestLogger {
+    fun debug(message: String)
+    fun info(message: String)
+    fun warn(message: String, error: Throwable? = null)
+    fun error(message: String, error: Throwable? = null)
+}
+
+internal object AndroidIngestLogger : IngestLogger {
+    private const val TAG = "RtmpIngest"
+
+    override fun debug(message: String) {
+        Log.d(TAG, message)
+    }
+
+    override fun info(message: String) {
+        Log.i(TAG, message)
+    }
+
+    override fun warn(message: String, error: Throwable?) {
+        Log.w(TAG, message, error)
+    }
+
+    override fun error(message: String, error: Throwable?) {
+        Log.e(TAG, message, error)
+    }
+}

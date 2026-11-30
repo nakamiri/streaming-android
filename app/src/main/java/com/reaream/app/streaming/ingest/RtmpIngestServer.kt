@@ -6,6 +6,12 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Lifecycle of the listening server, so [RtmpIngestController] can be tested without sockets. */
+interface RtmpIngestServerHandle {
+    fun start()
+    fun stop()
+}
+
 /**
  * Listens for RTMP publishers on [port] and runs one [RtmpServerSession] at a time.
  *
@@ -18,7 +24,7 @@ class RtmpIngestServer(
     private val publishListener: RtmpPublishListener,
     private val callbacks: Callbacks,
     private val log: (String) -> Unit = {},
-) {
+) : RtmpIngestServerHandle {
     interface Callbacks {
         fun onListening(port: Int) {}
         fun onClientConnected(remoteAddress: String) {}
@@ -34,7 +40,7 @@ class RtmpIngestServer(
     private var acceptThread: Thread? = null
 
     @Synchronized
-    fun start() {
+    override fun start() {
         if (running) return
         running = true
         val socket = try {
@@ -53,7 +59,7 @@ class RtmpIngestServer(
     }
 
     @Synchronized
-    fun stop() {
+    override fun stop() {
         if (!running) return
         running = false
         activeSessionId.incrementAndGet()

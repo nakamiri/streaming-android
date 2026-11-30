@@ -15,6 +15,47 @@ internal class EncodedSample(
     val isKeyFrame: Boolean,
 )
 
+/** What [RtmpIngestController] needs from a running decoder. */
+internal interface IngestDecoder {
+    /** Set when the codec hit an error; the controller then recreates the decoder. */
+    val failure: Throwable?
+    fun submit(sample: EncodedSample)
+    fun release()
+}
+
+/** Creates decoders; replaced by fakes in unit tests. */
+internal interface IngestDecoderFactory {
+    /** Returns null when [sink] has no Surface to render into yet. Throws when the codec cannot start. */
+    fun createVideo(
+        config: FlvVideoPacket.Config,
+        widthHint: Int,
+        heightHint: Int,
+        sink: IngestVideoSink,
+        onSourceSize: (width: Int, height: Int) -> Unit,
+        onFrameRendered: () -> Unit,
+    ): IngestDecoder?
+
+    /** Throws when the codec cannot start. */
+    fun createAudio(config: FlvAudioPacket.AacConfig, onPcm: (ByteArray) -> Unit): IngestDecoder
+}
+
+internal object MediaCodecDecoderFactory : IngestDecoderFactory {
+    override fun createVideo(
+        config: FlvVideoPacket.Config,
+        widthHint: Int,
+        heightHint: Int,
+        sink: IngestVideoSink,
+        onSourceSize: (width: Int, height: Int) -> Unit,
+        onFrameRendered: () -> Unit,
+    ): IngestDecoder? {
+        val surface = sink.acquireIngestSurface(widthHint, heightHint) ?: return null
+        return IngestVideoDecoder.create(config, widthHint, heightHint, surface, onSourceSize, onFrameRendered)
+    }
+
+    override fun createAudio(config: FlvAudioPacket.AacConfig, onPcm: (ByteArray) -> Unit): IngestDecoder =
+        IngestAudioDecoder.create(config, onPcm)
+}
+
 /**
  * Base for a MediaCodec decoder fed from a bounded queue with dedicated
  * input/output threads. When the queue overflows, it is cleared and video waits
@@ -24,11 +65,11 @@ internal abstract class QueuedDecoder(
     private val name: String,
     private val codec: MediaCodec,
     private val requireKeyFrame: Boolean,
-) {
+) : IngestDecoder {
     private val queue = LinkedBlockingQueue<EncodedSample>(QUEUE_CAPACITY)
     @Volatile private var running = true
     @Volatile private var waitingForKeyFrame = requireKeyFrame
-    @Volatile var failure: Throwable? = null
+    @Volatile final override var failure: Throwable? = null
         private set
 
     private val inputThread = Thread({ inputLoop() }, "$name-in")
@@ -41,7 +82,7 @@ internal abstract class QueuedDecoder(
 
     val isRunning: Boolean get() = running && failure == null
 
-    fun submit(sample: EncodedSample) {
+    override fun submit(sample: EncodedSample) {
         if (!isRunning) return
         if (waitingForKeyFrame) {
             if (!sample.isKeyFrame) return
@@ -55,7 +96,7 @@ internal abstract class QueuedDecoder(
         }
     }
 
-    fun release() {
+    override fun release() {
         running = false
         inputThread.interrupt()
         outputThread.interrupt()

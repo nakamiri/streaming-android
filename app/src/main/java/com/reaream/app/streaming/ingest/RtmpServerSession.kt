@@ -85,6 +85,7 @@ class RtmpServerSession(
         when (message.typeId) {
             RtmpMessageType.SET_CHUNK_SIZE -> {
                 val size = (u32(message.payload, 0) and 0x7FFFFFFF).toInt()
+                if (size < 1) throw IOException("Invalid peer chunk size $size")
                 reader.chunkSize = size
                 log("Peer chunk size: $size")
             }

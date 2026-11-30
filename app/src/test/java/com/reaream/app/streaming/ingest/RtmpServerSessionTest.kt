@@ -4,41 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.util.Random
 
 class RtmpServerSessionTest {
 
-    private class RecordingListener : RtmpPublishListener {
-        val events = mutableListOf<String>()
-        val videoPackets = mutableListOf<Pair<FlvVideoPacket, Long>>()
-        val audioPackets = mutableListOf<Pair<FlvAudioPacket, Long>>()
-        var metadata: StreamMetadata? = null
-
-        override fun onPublishStart(app: String, streamName: String) {
-            events += "start:$app/$streamName"
-        }
-
-        override fun onMetadata(metadata: StreamMetadata) {
-            this.metadata = metadata
-            events += "metadata"
-        }
-
-        override fun onVideo(packet: FlvVideoPacket, timestampMs: Long) {
-            videoPackets += packet to timestampMs
-        }
-
-        override fun onAudio(packet: FlvAudioPacket, timestampMs: Long) {
-            audioPackets += packet to timestampMs
-        }
-
-        override fun onPublishStop() {
-            events += "stop"
-        }
-    }
-
     @Test
     fun `publisher session delivers metadata, video and audio then stops on disconnect`() {
-        val client = ClientScript()
+        val client = RtmpPublisherScript()
         client.command(3, 0, "connect", 1.0, mapOf("app" to "live", "type" to "nonprivate"))
         client.command(3, 0, "releaseStream", 2.0, null, "osmo")
         client.command(3, 0, "FCPublish", 3.0, null, "osmo")
@@ -51,10 +22,10 @@ class RtmpServerSessionTest {
         )
         client.media(RtmpMessageType.VIDEO, 0, avcSequenceHeader())
         client.media(RtmpMessageType.AUDIO, 0, byteArrayOf(0xAF.toByte(), 0x00, 0x12, 0x10))
-        client.media(RtmpMessageType.VIDEO, 33, byteArrayOf(0x17, 0x01, 0, 0, 0, 0, 0, 0, 2, 0x65, 0x01))
+        client.media(RtmpMessageType.VIDEO, 33, avcKeyFrame())
         client.media(RtmpMessageType.AUDIO, 23, byteArrayOf(0xAF.toByte(), 0x01, 0x21, 0x10))
 
-        val listener = RecordingListener()
+        val listener = RecordingPublishListener()
         val serverOutput = ByteArrayOutputStream()
         RtmpServerSession(ByteArrayInputStream(client.bytes()), serverOutput, listener).run()
 
@@ -87,11 +58,11 @@ class RtmpServerSessionTest {
 
     @Test
     fun `media before publish is ignored`() {
-        val client = ClientScript()
+        val client = RtmpPublisherScript()
         client.command(3, 0, "connect", 1.0, mapOf("app" to "live"))
         client.media(RtmpMessageType.VIDEO, 0, avcSequenceHeader())
 
-        val listener = RecordingListener()
+        val listener = RecordingPublishListener()
         RtmpServerSession(ByteArrayInputStream(client.bytes()), ByteArrayOutputStream(), listener).run()
 
         assertTrue(listener.videoPackets.isEmpty())
@@ -100,7 +71,7 @@ class RtmpServerSessionTest {
 
     @Test
     fun `aggregate messages are split into tags with rebased timestamps`() {
-        val client = ClientScript()
+        val client = RtmpPublisherScript()
         client.command(3, 0, "connect", 1.0, mapOf("app" to "live"))
         client.command(3, 0, "createStream", 2.0, null)
         client.command(8, 1, "publish", 3.0, null, "osmo", "live")
@@ -108,36 +79,10 @@ class RtmpServerSessionTest {
         val tag2 = flvTag(RtmpMessageType.AUDIO, 123, byteArrayOf(0xAF.toByte(), 0x01, 2))
         client.media(RtmpMessageType.AGGREGATE, 5000, tag1 + tag2)
 
-        val listener = RecordingListener()
+        val listener = RecordingPublishListener()
         RtmpServerSession(ByteArrayInputStream(client.bytes()), ByteArrayOutputStream(), listener).run()
 
         assertEquals(listOf(5000L, 5023L), listener.audioPackets.map { it.second })
-    }
-
-    /** Builds what a publisher (camera) sends: C0, C1, C2 and chunked messages at chunk size 128. */
-    private class ClientScript {
-        private val out = ByteArrayOutputStream()
-        private val writer = RtmpChunkWriter(out)
-
-        init {
-            out.write(RtmpServerHandshake.RTMP_VERSION)
-            out.write(ByteArray(RtmpServerHandshake.PACKET_SIZE).also { Random(7).nextBytes(it); it.fill(0, 4, 8) })
-            out.write(ByteArray(RtmpServerHandshake.PACKET_SIZE))
-        }
-
-        fun command(chunkStreamId: Int, messageStreamId: Int, vararg values: Any?) {
-            writer.write(chunkStreamId, RtmpMessageType.COMMAND_AMF0, messageStreamId, 0, Amf0.encode(*values))
-        }
-
-        fun data(vararg values: Any?) {
-            writer.write(4, RtmpMessageType.DATA_AMF0, 1, 0, Amf0.encode(*values))
-        }
-
-        fun media(typeId: Int, timestamp: Int, payload: ByteArray) {
-            writer.write(if (typeId == RtmpMessageType.AUDIO) 4 else 6, typeId, 1, timestamp, payload)
-        }
-
-        fun bytes(): ByteArray = out.toByteArray()
     }
 
     private fun parseServerReplies(bytes: ByteArray): List<RtmpMessage> {
@@ -157,25 +102,5 @@ class RtmpServerSessionTest {
             messages += message
         }
         return messages
-    }
-
-    private fun avcSequenceHeader(): ByteArray {
-        val sps = byteArrayOf(0x67, 0x64, 0x00, 0x28)
-        val pps = byteArrayOf(0x68, 0xEE.toByte())
-        return byteArrayOf(0x17, 0x00, 0, 0, 0, 0x01, 0x64, 0x00, 0x28, 0xFF.toByte(), 0xE1.toByte(), 0, sps.size.toByte()) +
-            sps + byteArrayOf(0x01, 0, pps.size.toByte()) + pps
-    }
-
-    private fun flvTag(type: Int, timestamp: Int, body: ByteArray): ByteArray {
-        val header = byteArrayOf(
-            type.toByte(),
-            (body.size shr 16).toByte(), (body.size shr 8).toByte(), body.size.toByte(),
-            (timestamp shr 16).toByte(), (timestamp shr 8).toByte(), timestamp.toByte(), (timestamp shr 24).toByte(),
-            0, 0, 0,
-        )
-        val tagSize = header.size + body.size
-        return header + body + byteArrayOf(
-            (tagSize shr 24).toByte(), (tagSize shr 16).toByte(), (tagSize shr 8).toByte(), tagSize.toByte(),
-        )
     }
 }
