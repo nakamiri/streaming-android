@@ -186,7 +186,7 @@ class GlStreamPipeline(
     }
 
     /**
-     * External mode only: draws the last received picture (or black before the first one)
+     * External mode only: draws the last received picture (or a plain gray before the first one)
      * again with a fresh timestamp. Also lets the encoder start before the camera connects.
      */
     fun renderHeldFrame() {
@@ -503,7 +503,12 @@ class GlStreamPipeline(
         updateCameraTexCoords(cameraTexBuf, rotationDegrees, mirror)
 
         GLES20.glViewport(0, 0, viewWidth, viewHeight)
-        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        if (drawSource) {
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+        } else {
+            // Not black: the widgets' translucent black backgrounds must stay visible with no picture.
+            GLES20.glClearColor(NO_PICTURE_RED, NO_PICTURE_GREEN, NO_PICTURE_BLUE, 1f)
+        }
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         if (drawSource) drawSourceQuad(texTransform)
@@ -662,6 +667,9 @@ class GlStreamPipeline(
         private const val TAG = "GlStreamPipeline"
         private const val DISPLAY_FPS_WHILE_ENCODING = 30
         private const val NANOS_PER_SECOND = 1_000_000_000L
+        private const val NO_PICTURE_RED = 0.29f
+        private const val NO_PICTURE_GREEN = 0.31f
+        private const val NO_PICTURE_BLUE = 0.38f
         private const val REBASE_GAP_NS = 33_000_000L
         internal const val DEFAULT_DISPLAY_FRAME_INTERVAL_WHILE_ENCODING_NS =
             NANOS_PER_SECOND / DISPLAY_FPS_WHILE_ENCODING

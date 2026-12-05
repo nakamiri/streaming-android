@@ -52,6 +52,7 @@ fun WidgetOverlay(
     mapBitmap: android.graphics.Bitmap? = null,
     locationPermissionDenied: Boolean = false,
     isEditMode: Boolean = false,
+    landscapeLayout: Boolean = false,
     onUpdateWidgets: ((WidgetSettings) -> Unit)? = null,
     onRecheckPermission: (() -> Unit)? = null,
 ) {
@@ -68,8 +69,8 @@ fun WidgetOverlay(
 
         if (widgetSettings.mapWidget.enabled && mapBitmap != null) {
             DraggableWidget(
-                x = widgetSettings.mapWidget.x,
-                y = widgetSettings.mapWidget.y,
+                x = widgetSettings.mapWidget.xFor(landscapeLayout),
+                y = widgetSettings.mapWidget.yFor(landscapeLayout),
                 fontSize = widgetSettings.mapWidget.sizeDp,
                 containerSize = containerSize,
                 isEditMode = isEditMode,
@@ -78,7 +79,7 @@ fun WidgetOverlay(
                 sizeStep = 10,
                 onPositionChange = { newX, newY ->
                     val w = currentWidgets
-                    onUpdateWidgets?.invoke(w.copy(mapWidget = w.mapWidget.copy(x = newX, y = newY)))
+                    onUpdateWidgets?.invoke(w.copy(mapWidget = w.mapWidget.withPosition(landscapeLayout, newX, newY)))
                 },
                 onFontSizeChange = { newSize ->
                     val w = currentWidgets
@@ -122,14 +123,14 @@ fun WidgetOverlay(
 
         if (widgetSettings.clockWidget.enabled) {
             DraggableWidget(
-                x = widgetSettings.clockWidget.x,
-                y = widgetSettings.clockWidget.y,
+                x = widgetSettings.clockWidget.xFor(landscapeLayout),
+                y = widgetSettings.clockWidget.yFor(landscapeLayout),
                 fontSize = widgetSettings.clockWidget.fontSize,
                 containerSize = containerSize,
                 isEditMode = isEditMode,
                 onPositionChange = { newX, newY ->
                     val w = currentWidgets
-                    onUpdateWidgets?.invoke(w.copy(clockWidget = w.clockWidget.copy(x = newX, y = newY)))
+                    onUpdateWidgets?.invoke(w.copy(clockWidget = w.clockWidget.withPosition(landscapeLayout, newX, newY)))
                 },
                 onFontSizeChange = { newSize ->
                     val w = currentWidgets
@@ -151,14 +152,14 @@ fun WidgetOverlay(
 
             if (text != null) {
                 DraggableWidget(
-                    x = widgetSettings.locationWidget.x,
-                    y = widgetSettings.locationWidget.y,
+                    x = widgetSettings.locationWidget.xFor(landscapeLayout),
+                    y = widgetSettings.locationWidget.yFor(landscapeLayout),
                     fontSize = widgetSettings.locationWidget.fontSize,
                     containerSize = containerSize,
                     isEditMode = isEditMode,
                     onPositionChange = { newX, newY ->
                         val w = currentWidgets
-                        onUpdateWidgets?.invoke(w.copy(locationWidget = w.locationWidget.copy(x = newX, y = newY)))
+                        onUpdateWidgets?.invoke(w.copy(locationWidget = w.locationWidget.withPosition(landscapeLayout, newX, newY)))
                     },
                     onFontSizeChange = { newSize ->
                         val w = currentWidgets
@@ -176,14 +177,14 @@ fun WidgetOverlay(
             val text = String.format(Locale.US, "%.0f %s", value, speedConfig.unit.label)
 
             DraggableWidget(
-                x = speedConfig.x,
-                y = speedConfig.y,
+                x = speedConfig.xFor(landscapeLayout),
+                y = speedConfig.yFor(landscapeLayout),
                 fontSize = speedConfig.fontSize,
                 containerSize = containerSize,
                 isEditMode = isEditMode,
                 onPositionChange = { newX, newY ->
                     val w = currentWidgets
-                    onUpdateWidgets?.invoke(w.copy(speedWidget = w.speedWidget.copy(x = newX, y = newY)))
+                    onUpdateWidgets?.invoke(w.copy(speedWidget = w.speedWidget.withPosition(landscapeLayout, newX, newY)))
                 },
                 onFontSizeChange = { newSize ->
                     val w = currentWidgets

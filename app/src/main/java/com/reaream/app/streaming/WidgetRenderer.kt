@@ -15,6 +15,7 @@ import com.reaream.app.data.model.MapWidgetConfig
 import com.reaream.app.data.model.SpeedUnit
 import com.reaream.app.data.model.SpeedWidgetConfig
 import com.reaream.app.data.model.WidgetSettings
+import com.reaream.app.data.model.isLandscapeFrame
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -111,17 +112,18 @@ class WidgetRenderer {
         bitmap.eraseColor(Color.TRANSPARENT)
         dirtyRect.setEmpty()
 
+        val landscape = isLandscapeFrame(width, height)
         overlayData.mapBitmap?.let { mapBmp ->
-            drawMap(overlayCanvas ?: return null, width, height, settings.mapWidget, mapBmp)
+            drawMap(overlayCanvas ?: return null, width, height, settings.mapWidget, landscape, mapBmp)
         }
         overlayData.clockText?.let { text ->
-            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.clockWidget.x, settings.clockWidget.y, settings.clockWidget.fontSize)
+            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.clockWidget.xFor(landscape), settings.clockWidget.yFor(landscape), settings.clockWidget.fontSize)
         }
         overlayData.locationText?.let { text ->
-            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.locationWidget.x, settings.locationWidget.y, settings.locationWidget.fontSize)
+            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.locationWidget.xFor(landscape), settings.locationWidget.yFor(landscape), settings.locationWidget.fontSize)
         }
         overlayData.speedText?.let { text ->
-            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.speedWidget.x, settings.speedWidget.y, settings.speedWidget.fontSize)
+            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.speedWidget.xFor(landscape), settings.speedWidget.yFor(landscape), settings.speedWidget.fontSize)
         }
 
         lastOverlayVisible = !dirtyRect.isEmpty
@@ -212,12 +214,13 @@ class WidgetRenderer {
         width: Int,
         height: Int,
         config: MapWidgetConfig,
+        landscape: Boolean,
         mapBitmap: Bitmap,
     ) {
         val mapSize = (config.sizeDp * screenDensity).toInt().coerceIn(50, minOf(width, height))
 
-        val x = (config.x * width).coerceIn(0f, (width - mapSize).coerceAtLeast(0).toFloat())
-        val y = (config.y * height).coerceIn(0f, (height - mapSize).coerceAtLeast(0).toFloat())
+        val x = (config.xFor(landscape) * width).coerceIn(0f, (width - mapSize).coerceAtLeast(0).toFloat())
+        val y = (config.yFor(landscape) * height).coerceIn(0f, (height - mapSize).coerceAtLeast(0).toFloat())
         val dst = RectF(x, y, x + mapSize, y + mapSize)
 
         mapClipPath.reset()

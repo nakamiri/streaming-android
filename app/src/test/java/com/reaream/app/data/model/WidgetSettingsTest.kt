@@ -164,4 +164,54 @@ class WidgetSettingsTest {
         assertEquals(120, settings.mapWidget.sizeDp)
         assertEquals(15, settings.mapWidget.zoom)
     }
+
+    @Test
+    fun `landscape positions are kept apart from portrait positions`() {
+        val moved = ClockWidgetConfig().withPosition(landscape = true, x = 0.3f, y = 0.4f)
+        assertEquals(0.3f, moved.xFor(landscape = true), 0.001f)
+        assertEquals(0.4f, moved.yFor(landscape = true), 0.001f)
+        assertEquals(ClockWidgetConfig().x, moved.xFor(landscape = false), 0.001f)
+        assertEquals(ClockWidgetConfig().y, moved.yFor(landscape = false), 0.001f)
+    }
+
+    @Test
+    fun `default landscape text widgets leave room for each other`() {
+        // A 14sp badge is about 86 px tall at density 2.625; the smallest landscape frame is 720 px high.
+        val minGap = 86f / 720f
+        val ys = listOf(
+            ClockWidgetConfig().landscapeY,
+            SpeedWidgetConfig().landscapeY,
+            LocationWidgetConfig().landscapeY,
+        ).sorted()
+        assertTrue(ys.zipWithNext().all { (a, b) -> b - a >= minGap })
+    }
+
+    @Test
+    fun `settings stored before landscape positions existed load with landscape defaults`() {
+        val stored = """{"clockWidget":{"enabled":true,"x":0.2,"y":0.3,"fontSize":20}}"""
+        val clock = json.decodeFromString<WidgetSettings>(stored).clockWidget
+        assertEquals(0.2f, clock.x, 0.001f)
+        assertEquals(ClockWidgetConfig().landscapeY, clock.landscapeY, 0.001f)
+    }
+
+    @Test
+    fun `reset restores only the given orientation and the sizes`() {
+        val edited = WidgetSettings(
+            clockWidget = ClockWidgetConfig(x = 0.5f, y = 0.5f, fontSize = 30, landscapeX = 0.6f, landscapeY = 0.6f),
+            mapWidget = MapWidgetConfig(sizeDp = 300, landscapeX = 0.7f, landscapeY = 0.7f),
+        )
+        val reset = edited.withDefaultLayout(landscape = true)
+        assertEquals(ClockWidgetConfig().landscapeX, reset.clockWidget.landscapeX, 0.001f)
+        assertEquals(ClockWidgetConfig().landscapeY, reset.clockWidget.landscapeY, 0.001f)
+        assertEquals(0.5f, reset.clockWidget.x, 0.001f)
+        assertEquals(ClockWidgetConfig().fontSize, reset.clockWidget.fontSize)
+        assertEquals(MapWidgetConfig().landscapeX, reset.mapWidget.landscapeX, 0.001f)
+        assertEquals(MapWidgetConfig().sizeDp, reset.mapWidget.sizeDp)
+    }
+
+    @Test
+    fun `frame orientation follows width and height`() {
+        assertTrue(isLandscapeFrame(1920, 1080))
+        assertFalse(isLandscapeFrame(1080, 1920))
+    }
 }
