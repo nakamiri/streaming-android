@@ -441,9 +441,9 @@ class StreamingEngine {
                                 } else if (videoNeedsKeyFrame && !isKeyFrame) {
                                     requestVideoSyncFrame(encoder)
                                 } else {
-                                    videoNeedsKeyFrame = false
                                     val timeUs = videoClock.align(info.presentationTimeUs, streamTimeUs())
                                     if (target.sendVideo(data, timeUs, info.flags)) {
+                                        videoNeedsKeyFrame = false
                                         totalBytesSent.addAndGet(data.size.toLong())
                                         videoFramesSentThisSecond.incrementAndGet()
                                     } else {
