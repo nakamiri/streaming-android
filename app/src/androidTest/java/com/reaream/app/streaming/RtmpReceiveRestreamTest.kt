@@ -172,13 +172,21 @@ class RtmpReceiveRestreamTest {
         assertEquals(listOf("live/restream"), synchronized(recorder) { recorder.published.toList() })
 
         var receivingSeen = false
+        var lastVideoDescription: String? = null
         camera.publish("rtmp://127.0.0.1:$receivePort/live/stream") {
             val status = ingest.status.value
             if (status.phase == RtmpIngestStatus.Phase.RECEIVING && status.videoDescription != null) {
                 receivingSeen = true
+                lastVideoDescription = status.videoDescription
             }
         }
         assertTrue("receive status never showed incoming video", receivingSeen)
+        // Codec choice is reported on screen (HW on phones; the emulator may only have SW).
+        assertTrue(
+            "decoder kind missing from ${ingest.status.value.videoDescription}",
+            lastVideoDescription?.contains(" decode)") == true,
+        )
+        assertTrue(engine.state.value.videoEncoderLabel in setOf("HW", "SW"))
 
         waitUntil("camera disconnect", 10_000) { ingest.status.value.phase == RtmpIngestStatus.Phase.WAITING }
         // The outgoing stream keeps running on the held picture after the camera leaves.

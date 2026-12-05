@@ -8,7 +8,7 @@ import org.junit.Test
 
 class RtmpIngestControllerTest {
 
-    private class FakeDecoder(val config: Any) : IngestDecoder {
+    private class FakeDecoder(val config: Any, override val codecLabel: String? = null) : IngestDecoder {
         val samples = mutableListOf<EncodedSample>()
         var released = false
         override var failure: Throwable? = null
@@ -32,6 +32,7 @@ class RtmpIngestControllerTest {
         var surfaceAvailable = true
         var onSourceSize: ((Int, Int) -> Unit)? = null
         var onFrameRendered: (() -> Unit)? = null
+        var videoCodecLabel: String? = null
 
         override fun createVideo(
             config: FlvVideoPacket.Config,
@@ -50,7 +51,7 @@ class RtmpIngestControllerTest {
             }
             this.onSourceSize = onSourceSize
             this.onFrameRendered = onFrameRendered
-            return FakeDecoder(config).also { video += it }
+            return FakeDecoder(config, videoCodecLabel).also { video += it }
         }
 
         override fun createAudio(config: FlvAudioPacket.AacConfig, onPcm: (ByteArray) -> Unit): IngestDecoder {
@@ -180,6 +181,19 @@ class RtmpIngestControllerTest {
         assertEquals(23_000L, factory.audio.single().samples.single().presentationTimeUs)
         assertEquals("H.264 1920x1080", status.videoDescription)
         assertEquals("AAC 44.1kHz 2ch", status.audioDescription)
+    }
+
+    @Test
+    fun `status says whether the video decoder runs on hardware`() {
+        factory.videoCodecLabel = "HW"
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        publish()
+
+        controller.onVideo(h264, 0)
+        assertEquals("H.264 1920x1080 (HW decode)", status.videoDescription)
+
+        factory.onSourceSize!!(1280, 720)
+        assertEquals("H.264 1280x720 (HW decode)", status.videoDescription)
     }
 
     @Test

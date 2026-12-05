@@ -110,6 +110,8 @@ class StreamingEngine {
         val outputAudioLevel: Float = 0f,
         val reconnectAttempt: Int = 0,
         val reconnectMaxAttempts: Int = 0,
+        /** "HW" or "SW": whether the video encoder runs on the media hardware. */
+        val videoEncoderLabel: String? = null,
     )
 
     enum class ConnectionQuality { UNKNOWN, GOOD, FAIR, POOR }
@@ -341,10 +343,18 @@ class StreamingEngine {
         }
 
         try {
-            val encoder = MediaCodec.createEncoderByType(videoMime)
-            encoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val encSurface = encoder.createInputSurface()
-            encoder.start()
+            val (created, selected) = HardwareCodecs.create(videoMime, encoder = true, encW, encH) { codec ->
+                codec.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                val surface = codec.createInputSurface()
+                try {
+                    codec.start()
+                } catch (e: Exception) {
+                    surface.release()
+                    throw e
+                }
+                codec to surface
+            }
+            val (encoder, encSurface) = created
 
             if (!isSessionActive(session)) {
                 try {
@@ -366,9 +376,13 @@ class StreamingEngine {
             videoEncoderSurface = encSurface
             glPipeline.attachEncoderSurfaceSync(encSurface, encW, encH)
             connection?.updateVideoParameters(encW, encH, config.videoCodec)
-            _state.value = _state.value.copy(videoWidth = encW, videoHeight = encH)
+            _state.value = _state.value.copy(videoWidth = encW, videoHeight = encH, videoEncoderLabel = selected.label)
 
-            Log.i(TAG, "Video encoder started (Surface input): ${encW}x${encH}, ${config.videoBitrate}kbps")
+            Log.i(
+                TAG,
+                "Video encoder started (Surface input): ${encW}x${encH}, ${config.videoBitrate}kbps " +
+                    "(${selected.name}, ${selected.label})",
+            )
 
             if (_state.value.isStreaming) {
                 ensureVideoOutputLoop(session)

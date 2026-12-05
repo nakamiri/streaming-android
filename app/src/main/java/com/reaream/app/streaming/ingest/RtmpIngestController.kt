@@ -270,7 +270,7 @@ class RtmpIngestController internal constructor(
                     sourceWidth = w
                     sourceHeight = h
                     videoSink.onIngestSourceSize(w, h)
-                    _status.update { it.copy(videoDescription = describeVideo(config.codec, w, h)) }
+                    _status.update { it.copy(videoDescription = describeVideo(config.codec, w, h, videoDecoder?.codecLabel)) }
                 },
                 onFrameRendered = {
                     lastVideoFrameNs = nanoTime()
@@ -284,7 +284,9 @@ class RtmpIngestController internal constructor(
             videoDecoder = decoder
             videoConfig = config
             pendingVideoConfig = null
-            _status.update { it.copy(videoDescription = describeVideo(config.codec, width, height), error = null) }
+            _status.update {
+                it.copy(videoDescription = describeVideo(config.codec, width, height, decoder.codecLabel), error = null)
+            }
         } catch (e: Exception) {
             logger.error("Video decoder setup failed", e)
             setError("映像デコーダを起動できません (${config.codec.name}): ${e.message}")
@@ -386,9 +388,9 @@ class RtmpIngestController internal constructor(
             emptyList()
         }
 
-    private fun describeVideo(codec: IngestVideoCodec, width: Int, height: Int): String {
+    private fun describeVideo(codec: IngestVideoCodec, width: Int, height: Int, decoderLabel: String?): String {
         val name = if (codec == IngestVideoCodec.H264) "H.264" else "H.265"
-        return "$name ${width}x$height"
+        return listOfNotNull("$name ${width}x$height", decoderLabel?.let { "($it decode)" }).joinToString(" ")
     }
 
     companion object {

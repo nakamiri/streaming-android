@@ -4,6 +4,8 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.util.Log
 import android.view.Surface
+import com.reaream.app.streaming.HardwareCodecs
+import com.reaream.app.streaming.SelectedCodec
 import java.nio.ByteBuffer
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -19,6 +21,8 @@ internal class EncodedSample(
 internal interface IngestDecoder {
     /** Set when the codec hit an error; the controller then recreates the decoder. */
     val failure: Throwable?
+    /** "HW" or "SW" for the on-screen status; null when unknown. */
+    val codecLabel: String? get() = null
     fun submit(sample: EncodedSample)
     fun release()
 }
@@ -65,7 +69,10 @@ internal abstract class QueuedDecoder(
     private val name: String,
     private val codec: MediaCodec,
     private val requireKeyFrame: Boolean,
+    private val selected: SelectedCodec?,
 ) : IngestDecoder {
+    override val codecLabel: String? get() = selected?.label
+
     private val queue = LinkedBlockingQueue<EncodedSample>(QUEUE_CAPACITY)
     @Volatile private var running = true
     @Volatile private var waitingForKeyFrame = requireKeyFrame
@@ -177,10 +184,11 @@ internal abstract class QueuedDecoder(
 /** Decodes H.264/H.265 into the GL pipeline's input Surface with steady pacing. */
 internal class IngestVideoDecoder private constructor(
     codec: MediaCodec,
+    selected: SelectedCodec,
     val config: FlvVideoPacket.Config,
     private val onSourceSize: (width: Int, height: Int) -> Unit,
     private val onFrameRendered: () -> Unit,
-) : QueuedDecoder("RtmpVideo", codec, requireKeyFrame = true) {
+) : QueuedDecoder("RtmpVideo", codec, requireKeyFrame = true, selected) {
 
     private val clock = PlayoutClock()
 
@@ -231,17 +239,16 @@ internal class IngestVideoDecoder private constructor(
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_SIZE)
                 // KEY_LOW_LATENCY (API 30+); ignored by older decoders.
                 setInteger("low-latency", 1)
+                // Realtime priority: the decoder keeps up with live input before background work.
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
             }
-            val codec = MediaCodec.createDecoderByType(mime)
-            try {
+            val (codec, selected) = HardwareCodecs.create(mime, encoder = false, widthHint, heightHint) { codec ->
                 codec.configure(format, surface, null, 0)
                 codec.start()
-            } catch (e: Exception) {
-                codec.release()
-                throw e
+                codec
             }
-            Log.i(TAG, "Video decoder started: $mime ${widthHint}x$heightHint (${codec.name})")
-            return IngestVideoDecoder(codec, config, onSourceSize, onFrameRendered).also { it.startThreads() }
+            Log.i(TAG, "Video decoder started: $mime ${widthHint}x$heightHint (${selected.name}, ${selected.label})")
+            return IngestVideoDecoder(codec, selected, config, onSourceSize, onFrameRendered).also { it.startThreads() }
         }
     }
 }
@@ -251,7 +258,7 @@ internal class IngestAudioDecoder private constructor(
     codec: MediaCodec,
     val config: FlvAudioPacket.AacConfig,
     private val onPcm: (ByteArray) -> Unit,
-) : QueuedDecoder("RtmpAudio", codec, requireKeyFrame = false) {
+) : QueuedDecoder("RtmpAudio", codec, requireKeyFrame = false, selected = null) {
 
     private val resampler = PcmResampler(targetChannels = 2)
     @Volatile private var sampleRate = config.sampleRate
@@ -290,6 +297,8 @@ internal class IngestAudioDecoder private constructor(
                 setInteger(MediaFormat.KEY_IS_ADTS, 0)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
             }
+            // AAC stays on the platform's default (software) decoder: it costs little CPU, and
+            // hardware AAC decoders are meant for playback offload, not for handing PCM back.
             val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             try {
                 codec.configure(format, null, null, 0)
