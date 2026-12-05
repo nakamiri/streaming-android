@@ -7,55 +7,59 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.net.URL
 import kotlin.math.*
 
 /**
  * Fetches OpenStreetMap raster tiles for the current location.
- * Caches the tile bitmap and only re-fetches when location changes significantly.
+ * Re-fetches only when the location changes significantly or tiles were missing.
  */
 class MapTileProvider {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val tiles = TileCache(fetch = HttpTileFetcher()::fetch)
 
     private val _mapBitmap = MutableStateFlow<Bitmap?>(null)
     val mapBitmap: StateFlow<Bitmap?> = _mapBitmap.asStateFlow()
 
-    private var lastFetchLat = 0.0
-    private var lastFetchLng = 0.0
-    private var lastFetchZoom = 0
-    private var lastShowMarker = true
-    private var fetching = false
+    private val gate = MapRequestGate()
 
     fun updateLocation(location: Location, zoom: Int, showMarker: Boolean = true) {
-        // Only re-fetch if moved significantly (~30m), zoom changed, or marker toggled
-        val dist = if (lastFetchLat != 0.0) {
-            val prev = Location("").apply { latitude = lastFetchLat; longitude = lastFetchLng }
-            prev.distanceTo(location)
-        } else Float.MAX_VALUE
+        gate.offer(MapRequest(location.latitude, location.longitude, zoom, showMarker))?.let(::fetch)
+    }
 
-        if (dist < 30f && lastFetchZoom == zoom && lastShowMarker == showMarker && _mapBitmap.value != null) return
-        if (fetching) return
-
-        lastFetchLat = location.latitude
-        lastFetchLng = location.longitude
-        lastFetchZoom = zoom
-        lastShowMarker = showMarker
-        fetching = true
-
+    private fun fetch(first: MapRequest) {
         scope.launch {
-            try {
-                val bitmap = fetchTileWithMarker(location.latitude, location.longitude, zoom, showMarker)
-                _mapBitmap.value = bitmap
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to fetch map tile", e)
-            } finally {
-                fetching = false
+            var request: MapRequest? = first
+            while (request != null) {
+                val map = try {
+                    fetchTileWithMarker(request.latitude, request.longitude, request.zoom, request.showMarker)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to fetch map tile", e)
+                    null
+                }
+                if (map != null) _mapBitmap.value = map.bitmap
+                request = when (val next = gate.finished(complete = map?.complete == true)) {
+                    is MapNext.Fetch -> next.request
+                    is MapNext.RetryAfter -> {
+                        retryLater(next)
+                        null
+                    }
+                    null -> null
+                }
             }
         }
     }
 
-    private fun fetchTileWithMarker(lat: Double, lng: Double, zoom: Int, showMarker: Boolean = true): Bitmap {
+    private fun retryLater(retry: MapNext.RetryAfter) {
+        scope.launch {
+            delay(retry.delayMs)
+            gate.retryDue(retry.ticket)?.let(::fetch)
+        }
+    }
+
+    private class ComposedMap(val bitmap: Bitmap, val complete: Boolean)
+
+    private fun fetchTileWithMarker(lat: Double, lng: Double, zoom: Int, showMarker: Boolean = true): ComposedMap {
         // Calculate tile coordinates
         val tileX = lngToTileX(lng, zoom)
         val tileY = latToTileY(lat, zoom)
@@ -64,6 +68,7 @@ class MapTileProvider {
         val combinedSize = 256 * 3
         val combined = Bitmap.createBitmap(combinedSize, combinedSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(combined)
+        var complete = true
 
         for (dy in -1..1) {
             for (dx in -1..1) {
@@ -74,6 +79,7 @@ class MapTileProvider {
                     canvas.drawBitmap(tile, ((dx + 1) * 256).toFloat(), ((dy + 1) * 256).toFloat(), null)
                     if (tile != combined) tile.recycle()
                 } catch (e: Exception) {
+                    complete = false
                     // Fill with gray if tile fails
                     val paint = Paint().apply { color = Color.LTGRAY }
                     canvas.drawRect(
@@ -100,18 +106,18 @@ class MapTileProvider {
         val cropped = Bitmap.createBitmap(combined, cropX, cropY, cropSize, cropSize)
         if (cropped != combined) combined.recycle()
 
-        return cropped
+        return ComposedMap(cropped, complete)
     }
 
     private fun fetchTile(x: Int, y: Int, zoom: Int): Bitmap {
-        val url = "https://tile.openstreetmap.org/$zoom/$x/$y.png"
-        val connection = URL(url).openConnection().apply {
-            setRequestProperty("User-Agent", "Reaream/0.1 (Android streaming app)")
-            connectTimeout = 5000
-            readTimeout = 5000
+        val key = TileKey(zoom, x, y)
+        val bytes = tiles.get(key)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (bitmap == null) {
+            tiles.remove(key)
+            throw Exception("Failed to decode tile")
         }
-        return BitmapFactory.decodeStream(connection.getInputStream())
-            ?: throw Exception("Failed to decode tile")
+        return bitmap
     }
 
     private fun drawMarker(canvas: Canvas, x: Float, y: Float) {

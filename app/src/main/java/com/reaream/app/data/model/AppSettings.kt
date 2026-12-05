@@ -182,8 +182,9 @@ data class MapWidgetConfig(
     val sizeDp: Int = 120,
     val zoom: Int = 15,
     val showMarker: Boolean = true,
+    // Bottom left: the top left of a landscape screen holds the on-screen stream info.
     val landscapeX: Float = 0.01f,
-    val landscapeY: Float = 0.02f,
+    val landscapeY: Float = 0.98f,
 ) {
     fun xFor(landscape: Boolean): Float = if (landscape) landscapeX else x
     fun yFor(landscape: Boolean): Float = if (landscape) landscapeY else y

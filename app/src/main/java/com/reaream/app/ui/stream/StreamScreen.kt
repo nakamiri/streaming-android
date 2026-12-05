@@ -51,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
 import com.reaream.app.camera.getVideoStabilizationSupport
 import com.reaream.app.camera.resolveVideoStabilizationRequest
@@ -219,7 +222,7 @@ fun StreamScreen(
                 onCameraZoomRange = { min, max ->
                     minZoomRatio = min
                     maxZoomRatio = max
-                    if (zoomRatio < min) zoomRatio = 1.0f
+                    if (zoomRatio < min || zoomRatio > max) zoomRatio = 1.0f
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -881,6 +884,9 @@ private fun PortraitOverlay(
     }
 }
 
+// Unbinds a camera left bound for a live stream once that stream ends; cancelled when the preview comes back.
+private var pendingCameraRelease: kotlinx.coroutines.Job? = null
+
 @Composable
 @OptIn(markerClass = [ExperimentalCamera2Interop::class])
 fun CameraPreview(
@@ -902,7 +908,21 @@ fun CameraPreview(
     val cameraManager = remember(context) {
         context.getSystemService(CameraManager::class.java)
     }
-    val displayRotation = view.display?.rotation ?: Surface.ROTATION_0
+    var displayRotation by remember { mutableIntStateOf(view.display?.rotation ?: Surface.ROTATION_0) }
+    // A 180-degree turn changes no configuration, so only a display listener sees it.
+    DisposableEffect(view) {
+        val displayManager = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                view.display?.rotation?.let { displayRotation = it }
+            }
+        }
+        displayManager.registerDisplayListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+        displayRotation = view.display?.rotation ?: displayRotation
+        onDispose { displayManager.unregisterDisplayListener(listener) }
+    }
 
     val cameraSelector = if (useFrontCamera) {
         CameraSelector.DEFAULT_FRONT_CAMERA
@@ -925,6 +945,8 @@ fun CameraPreview(
     }
 
     DisposableEffect(cameraSelector, fps, resolution, displayRotation, stabilizationMode, cameraEnabled) {
+        pendingCameraRelease?.cancel()
+        pendingCameraRelease = null
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
@@ -1022,7 +1044,18 @@ fun CameraPreview(
         }, ContextCompat.getMainExecutor(context))
 
         onDispose {
-            try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
+            // Leaving this screen mid-stream (Settings) must not stop the camera feeding the encoder.
+            val unbind = {
+                try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
+            }
+            if (engine.state.value.let { it.isStreaming || it.isConnecting }) {
+                pendingCameraRelease = lifecycleOwner.lifecycleScope.launch {
+                    engine.state.first { !it.isStreaming && !it.isConnecting }
+                    unbind()
+                }
+            } else {
+                unbind()
+            }
         }
     }
 
