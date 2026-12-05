@@ -272,6 +272,20 @@ class RtmpIngestControllerTest {
         assertTrue(status.error!!.contains("1935"))
     }
 
+    @Test
+    fun `starting again on the same port retries a server that failed`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        controller.onServerError("ポート 1935 で待ち受けできません: Address already in use")
+
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+
+        assertEquals(2, servers.size)
+        assertTrue(servers[0].stopped)
+        assertTrue(servers[1].started)
+        assertEquals(Phase.WAITING, status.phase)
+        assertNull(status.error)
+    }
+
     // --- settings changes ---
 
     @Test

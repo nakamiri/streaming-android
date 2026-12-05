@@ -113,7 +113,8 @@ class RtmpIngestController internal constructor(
     @Synchronized
     fun start(port: Int, decodeVideo: Boolean, decodeAudio: Boolean) {
         val clamped = IngestAddresses.clampPort(port)
-        if (server != null && clamped == this.port) {
+        // A server in ERROR is not listening (e.g. the port was taken), so it is started again below.
+        if (server != null && clamped == this.port && _status.value.phase != RtmpIngestStatus.Phase.ERROR) {
             // Publishers send each config once, so it is kept for when decoding is turned back on.
             if (this.decodeVideo && !decodeVideo) {
                 val config = videoConfig ?: pendingVideoConfig
