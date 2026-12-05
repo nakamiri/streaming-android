@@ -85,78 +85,80 @@ fun CameraSettingsScreen(
         ) {
             VideoSourceSection(camera, rtmpIngestStatus, onUpdate)
 
-            HorizontalDivider()
+            if (camera.videoSource == VideoSourceMode.CAMERA) {
+                HorizontalDivider()
 
-            SwitchItem(
-                title = "Use Front Camera",
-                subtitle = "Use the front-facing camera by default",
-                checked = camera.useFrontCamera,
-                onCheckedChange = { onUpdate(camera.copy(useFrontCamera = it)) },
-            )
+                SwitchItem(
+                    title = "Use Front Camera",
+                    subtitle = "Use the front-facing camera by default",
+                    checked = camera.useFrontCamera,
+                    onCheckedChange = { onUpdate(camera.copy(useFrontCamera = it)) },
+                )
 
-            SwitchItem(
-                title = "Mirror Front Camera",
-                subtitle = "Mirror the preview when using front camera",
-                checked = camera.mirrorFrontCamera,
-                onCheckedChange = { onUpdate(camera.copy(mirrorFrontCamera = it)) },
-            )
+                SwitchItem(
+                    title = "Mirror Front Camera",
+                    subtitle = "Mirror the preview when using front camera",
+                    checked = camera.mirrorFrontCamera,
+                    onCheckedChange = { onUpdate(camera.copy(mirrorFrontCamera = it)) },
+                )
 
-            ListItem(
-                headlineContent = { Text("Stabilization Mode") },
-                supportingContent = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(stabilizationSubtitle)
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            VideoStabilizationMode.entries.forEachIndexed { index, mode ->
-                                val enabled = when (mode) {
-                                    VideoStabilizationMode.AUTO -> hasOpticalStabilization || hasElectronicStabilization
-                                    VideoStabilizationMode.OPTICAL -> hasOpticalStabilization
-                                    VideoStabilizationMode.ELECTRONIC -> hasElectronicStabilization
-                                }
-                                SegmentedButton(
-                                    selected = camera.stabilizationMode == mode,
-                                    enabled = enabled,
-                                    onClick = {
-                                        onUpdate(
-                                            camera.copy(
-                                                videoStabilization = mode == VideoStabilizationMode.ELECTRONIC,
-                                                stabilizationMode = mode,
+                ListItem(
+                    headlineContent = { Text("Stabilization Mode") },
+                    supportingContent = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stabilizationSubtitle)
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                VideoStabilizationMode.entries.forEachIndexed { index, mode ->
+                                    val enabled = when (mode) {
+                                        VideoStabilizationMode.AUTO -> hasOpticalStabilization || hasElectronicStabilization
+                                        VideoStabilizationMode.OPTICAL -> hasOpticalStabilization
+                                        VideoStabilizationMode.ELECTRONIC -> hasElectronicStabilization
+                                    }
+                                    SegmentedButton(
+                                        selected = camera.stabilizationMode == mode,
+                                        enabled = enabled,
+                                        onClick = {
+                                            onUpdate(
+                                                camera.copy(
+                                                    videoStabilization = mode == VideoStabilizationMode.ELECTRONIC,
+                                                    stabilizationMode = mode,
+                                                )
                                             )
-                                        )
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(
-                                        index = index,
-                                        count = VideoStabilizationMode.entries.size,
-                                    ),
-                                ) {
-                                    Text(mode.displayName)
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = index,
+                                            count = VideoStabilizationMode.entries.size,
+                                        ),
+                                    ) {
+                                        Text(mode.displayName)
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-            )
+                    },
+                )
 
-            SwitchItem(
-                title = "Auto Focus",
-                subtitle = "Enable continuous auto focus",
-                checked = camera.autoFocus,
-                onCheckedChange = { onUpdate(camera.copy(autoFocus = it)) },
-            )
+                SwitchItem(
+                    title = "Auto Focus",
+                    subtitle = "Enable continuous auto focus",
+                    checked = camera.autoFocus,
+                    onCheckedChange = { onUpdate(camera.copy(autoFocus = it)) },
+                )
 
-            ListItem(
-                headlineContent = { Text("Zoom Level") },
-                supportingContent = {
-                    Column {
-                        Text("${String.format(Locale.getDefault(), "%.1f", camera.zoomLevel)}x")
-                        Slider(
-                            value = camera.zoomLevel,
-                            onValueChange = { onUpdate(camera.copy(zoomLevel = it)) },
-                            valueRange = 1f..10f,
-                        )
-                    }
-                },
-            )
+                ListItem(
+                    headlineContent = { Text("Zoom Level") },
+                    supportingContent = {
+                        Column {
+                            Text("${String.format(Locale.getDefault(), "%.1f", camera.zoomLevel)}x")
+                            Slider(
+                                value = camera.zoomLevel,
+                                onValueChange = { onUpdate(camera.copy(zoomLevel = it)) },
+                                valueRange = 1f..10f,
+                            )
+                        }
+                    },
+                )
+            }
         }
     }
 }

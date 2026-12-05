@@ -106,6 +106,7 @@ fun StreamScreen(
 ) {
     val videoFromRtmp = settings.camera.videoSource == VideoSourceMode.RTMP_RECEIVE
     val rtmpIngestActive = videoFromRtmp || settings.audio.inputMode == AudioInputMode.RTMP_RECEIVE
+    val ingestStatusLine = if (rtmpIngestActive) rtmpIngestStatusLine(rtmpIngestStatus, videoFromRtmp) else null
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     var zoomRatio by remember { mutableFloatStateOf(1.0f) }
@@ -262,6 +263,8 @@ fun StreamScreen(
                     screenBlackoutEnabled = screenBlackoutEnabled,
                     onZoomChange = { zoomRatio = it },
                     onEditWidgets = ::toggleWidgetsPanel,
+                    showCameraControls = !videoFromRtmp,
+                    ingestStatusLine = ingestStatusLine,
                 )
             } else {
                 PortraitOverlay(
@@ -285,6 +288,8 @@ fun StreamScreen(
                     screenBlackoutEnabled = screenBlackoutEnabled,
                     onZoomChange = { zoomRatio = it },
                     onEditWidgets = ::toggleWidgetsPanel,
+                    showCameraControls = !videoFromRtmp,
+                    ingestStatusLine = ingestStatusLine,
                 )
             }
         }
@@ -745,6 +750,8 @@ private fun LandscapeOverlay(
     screenBlackoutEnabled: Boolean,
     onZoomChange: (Float) -> Unit,
     onEditWidgets: () -> Unit,
+    showCameraControls: Boolean,
+    ingestStatusLine: RtmpIngestStatusLine?,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         if (settings.display.showStreamInfo || settings.display.showDeviceTemperature) {
@@ -782,6 +789,8 @@ private fun LandscapeOverlay(
             minZoomRatio = minZoomRatio,
             maxZoomRatio = maxZoomRatio,
             hasWidgets = hasWidgets,
+            showCameraControls = showCameraControls,
+            ingestStatusLine = ingestStatusLine,
             onToggleStreaming = onToggleStreaming,
             onToggleMute = onToggleMute,
             onToggleTorch = onToggleTorch,
@@ -819,6 +828,8 @@ private fun PortraitOverlay(
     screenBlackoutEnabled: Boolean,
     onZoomChange: (Float) -> Unit,
     onEditWidgets: () -> Unit,
+    showCameraControls: Boolean,
+    ingestStatusLine: RtmpIngestStatusLine?,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -862,6 +873,8 @@ private fun PortraitOverlay(
             minZoomRatio = minZoomRatio,
             maxZoomRatio = maxZoomRatio,
             hasWidgets = hasWidgets,
+            showCameraControls = showCameraControls,
+            ingestStatusLine = ingestStatusLine,
             onToggleStreaming = onToggleStreaming,
             onToggleMute = onToggleMute,
             onToggleTorch = onToggleTorch,

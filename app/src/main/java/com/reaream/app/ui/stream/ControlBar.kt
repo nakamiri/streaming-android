@@ -34,6 +34,8 @@ fun ControlBar(
     minZoomRatio: Float = 1.0f,
     maxZoomRatio: Float = 10.0f,
     hasWidgets: Boolean = false,
+    showCameraControls: Boolean = true,
+    ingestStatusLine: RtmpIngestStatusLine? = null,
     onToggleStreaming: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleTorch: () -> Unit,
@@ -84,14 +86,20 @@ fun ControlBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left column: zoom
-            Column(
-                modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                    .padding(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ZoomSelector(zoomRatio = zoomRatio, minZoomRatio = minZoomRatio, maxZoomRatio = maxZoomRatio, onZoomChange = onZoomChange, isLandscape = true)
+            // Left column: zoom and RTMP receive status
+            if (showCameraControls || ingestStatusLine != null) {
+                Column(
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (showCameraControls) {
+                        ZoomSelector(zoomRatio = zoomRatio, minZoomRatio = minZoomRatio, maxZoomRatio = maxZoomRatio, onZoomChange = onZoomChange, isLandscape = true)
+                    }
+                    ingestStatusLine?.let { IngestStatusText(it, Modifier.widthIn(max = 160.dp)) }
+                }
             }
 
             // Right column: controls (scrollable)
@@ -104,11 +112,13 @@ fun ControlBar(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 streamButton()
-                ControlButton(
-                    icon = Icons.Filled.Cameraswitch,
-                    label = "Flip",
-                    onClick = onSwitchCamera,
-                )
+                if (showCameraControls) {
+                    ControlButton(
+                        icon = Icons.Filled.Cameraswitch,
+                        label = "Flip",
+                        onClick = onSwitchCamera,
+                    )
+                }
                 ControlButton(
                     icon = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
                     label = if (isMuted) "Unmute" else "Mute",
@@ -116,13 +126,15 @@ fun ControlBar(
                     activeColor = Color(0xFFFF6B6B),
                     onClick = onToggleMute,
                 )
-                ControlButton(
-                    icon = if (torchEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                    label = "Torch",
-                    isActive = torchEnabled,
-                    activeColor = Color(0xFFFFC107),
-                    onClick = onToggleTorch,
-                )
+                if (showCameraControls) {
+                    ControlButton(
+                        icon = if (torchEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                        label = "Torch",
+                        isActive = torchEnabled,
+                        activeColor = Color(0xFFFFC107),
+                        onClick = onToggleTorch,
+                    )
+                }
                 ControlButton(
                     icon = Icons.Filled.Settings,
                     label = "Settings",
@@ -155,18 +167,25 @@ fun ControlBar(
                 .padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ZoomSelector(zoomRatio = zoomRatio, minZoomRatio = minZoomRatio, maxZoomRatio = maxZoomRatio, onZoomChange = onZoomChange, isLandscape = false)
-            Spacer(modifier = Modifier.height(8.dp))
+            ingestStatusLine?.let {
+                IngestStatusText(it, Modifier.padding(bottom = 8.dp))
+            }
+            if (showCameraControls) {
+                ZoomSelector(zoomRatio = zoomRatio, minZoomRatio = minZoomRatio, maxZoomRatio = maxZoomRatio, onZoomChange = onZoomChange, isLandscape = false)
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             Row(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                ControlButton(
-                    icon = Icons.Filled.Cameraswitch,
-                    label = "Flip",
-                    onClick = onSwitchCamera,
-                )
+                if (showCameraControls) {
+                    ControlButton(
+                        icon = Icons.Filled.Cameraswitch,
+                        label = "Flip",
+                        onClick = onSwitchCamera,
+                    )
+                }
                 ControlButton(
                     icon = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
                     label = if (isMuted) "Unmute" else "Mute",
@@ -174,13 +193,15 @@ fun ControlBar(
                     activeColor = Color(0xFFFF6B6B),
                     onClick = onToggleMute,
                 )
-                ControlButton(
-                    icon = if (torchEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                    label = "Torch",
-                    isActive = torchEnabled,
-                    activeColor = Color(0xFFFFC107),
-                    onClick = onToggleTorch,
-                )
+                if (showCameraControls) {
+                    ControlButton(
+                        icon = if (torchEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                        label = "Torch",
+                        isActive = torchEnabled,
+                        activeColor = Color(0xFFFFC107),
+                        onClick = onToggleTorch,
+                    )
+                }
                 streamButton()
                 ControlButton(
                     icon = Icons.Filled.Settings,
@@ -203,6 +224,16 @@ fun ControlBar(
             }
         }
     }
+}
+
+@Composable
+private fun IngestStatusText(line: RtmpIngestStatusLine, modifier: Modifier = Modifier) {
+    Text(
+        text = line.text,
+        color = if (line.isError) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.85f),
+        fontSize = 11.sp,
+        modifier = modifier,
+    )
 }
 
 private fun buildZoomPresets(minZoom: Float, maxZoom: Float): List<Float> {

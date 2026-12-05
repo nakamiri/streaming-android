@@ -19,48 +19,40 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reaream.app.streaming.ingest.RtmpIngestStatus
 
+/** One line of RTMP receive status shown in the control bar; [isError] colours it as an error. */
+data class RtmpIngestStatusLine(val text: String, val isError: Boolean)
+
 /**
- * On-screen (not streamed) status for RTMP receive mode: the URL to set on the RTMP source
- * while waiting, and a one-line summary once video is flowing.
+ * The control-bar status line: the receive summary once data flows, or the error. Null while the
+ * centre waiting panel is up, since that panel already shows the same error.
  */
+fun rtmpIngestStatusLine(status: RtmpIngestStatus, videoFromRtmp: Boolean): RtmpIngestStatusLine? {
+    if (showsWaitingPanel(status, videoFromRtmp)) return null
+    if (status.phase == RtmpIngestStatus.Phase.RECEIVING) {
+        val summary = listOfNotNull(
+            "RTMP",
+            status.videoDescription,
+            if (status.receivedFps > 0) "${status.receivedFps}fps" else null,
+            status.audioDescription,
+        ).joinToString("  ")
+        return RtmpIngestStatusLine(summary, isError = false)
+    }
+    return status.error?.let { RtmpIngestStatusLine(it, isError = true) }
+}
+
+private fun showsWaitingPanel(status: RtmpIngestStatus, videoFromRtmp: Boolean): Boolean =
+    videoFromRtmp && !(status.phase == RtmpIngestStatus.Phase.RECEIVING && status.receivedFps > 0)
+
+/** On-screen (not streamed) panel with the URL to set on the RTMP source while no video arrives. */
 @Composable
 fun RtmpIngestOverlay(
     status: RtmpIngestStatus,
     videoFromRtmp: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val receivingVideo = status.phase == RtmpIngestStatus.Phase.RECEIVING && status.receivedFps > 0
     Box(modifier = modifier) {
-        if (videoFromRtmp && !receivingVideo) {
+        if (showsWaitingPanel(status, videoFromRtmp)) {
             WaitingPanel(status, Modifier.align(Alignment.Center))
-        } else if (status.phase == RtmpIngestStatus.Phase.RECEIVING) {
-            val summary = listOfNotNull(
-                "RTMP",
-                status.videoDescription,
-                if (status.receivedFps > 0) "${status.receivedFps}fps" else null,
-                status.audioDescription,
-            ).joinToString("  ")
-            Text(
-                text = summary,
-                color = Color.White,
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
-        } else if (status.error != null) {
-            Text(
-                text = status.error,
-                color = Color(0xFFFF8A80),
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
         }
     }
 }
