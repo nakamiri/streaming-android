@@ -36,6 +36,8 @@ class LocationProvider(private val context: Context) {
     private var lastLocation: Location? = null
     private var lastLocationTime: Long = 0L
     private val handler = Handler(Looper.getMainLooper())
+    private val geocodeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val geocodeInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val speedResetRunnable = Runnable {
         // No location update for a while → assume stationary
         if (_speedKmh.value > 0f) {
@@ -158,10 +160,20 @@ class LocationProvider(private val context: Context) {
                     }
                 }
             } else {
-                @Suppress("DEPRECATION")
-                val addresses = geocoder.getFromLocation(location.latitude, location.longitude, 1)
-                _address.value = addresses?.firstOrNull()?.let { addr ->
-                    listOfNotNull(addr.locality, addr.adminArea).joinToString(", ")
+                // The pre-33 call blocks on a network lookup, and this runs on the main thread.
+                if (!geocodeInFlight.compareAndSet(false, true)) return
+                geocodeExecutor.execute {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val addresses = geocoder.getFromLocation(location.latitude, location.longitude, 1)
+                        _address.value = addresses?.firstOrNull()?.let { addr ->
+                            listOfNotNull(addr.locality, addr.adminArea).joinToString(", ")
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Reverse geocoding failed", e)
+                    } finally {
+                        geocodeInFlight.set(false)
+                    }
                 }
             }
         } catch (e: Exception) {
