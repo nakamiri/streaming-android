@@ -31,3 +31,29 @@ internal class HttpTileFetcher(
         const val TIMEOUT_MS = 5000
     }
 }
+
+/** Keeps downloaded tiles in memory so an unchanged area is not downloaded again. */
+internal class TileCache(
+    private val maxTiles: Int = DEFAULT_MAX_TILES,
+    private val fetch: (TileKey) -> ByteArray,
+) {
+    private val tiles = object : LinkedHashMap<TileKey, ByteArray>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TileKey, ByteArray>) = size > maxTiles
+    }
+
+    fun get(key: TileKey): ByteArray {
+        synchronized(tiles) { tiles[key] }?.let { return it }
+        val bytes = fetch(key)
+        synchronized(tiles) { tiles[key] = bytes }
+        return bytes
+    }
+
+    /** Drops a tile whose bytes turned out to be unusable. */
+    fun remove(key: TileKey) {
+        synchronized(tiles) { tiles.remove(key) }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_TILES = 64
+    }
+}

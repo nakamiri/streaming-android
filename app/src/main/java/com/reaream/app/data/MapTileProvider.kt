@@ -16,7 +16,7 @@ import kotlin.math.*
 class MapTileProvider {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val tileFetcher = HttpTileFetcher()
+    private val tiles = TileCache(fetch = HttpTileFetcher()::fetch)
 
     private val _mapBitmap = MutableStateFlow<Bitmap?>(null)
     val mapBitmap: StateFlow<Bitmap?> = _mapBitmap.asStateFlow()
@@ -104,9 +104,14 @@ class MapTileProvider {
     }
 
     private fun fetchTile(x: Int, y: Int, zoom: Int): Bitmap {
-        val bytes = tileFetcher.fetch(TileKey(zoom, x, y))
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            ?: throw Exception("Failed to decode tile")
+        val key = TileKey(zoom, x, y)
+        val bytes = tiles.get(key)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (bitmap == null) {
+            tiles.remove(key)
+            throw Exception("Failed to decode tile")
+        }
+        return bitmap
     }
 
     private fun drawMarker(canvas: Canvas, x: Float, y: Float) {
