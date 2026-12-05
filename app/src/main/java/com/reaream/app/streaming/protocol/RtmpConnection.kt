@@ -216,10 +216,10 @@ class RtmpConnection(
     }
 }
 
-/** The URL without its last path segment and query, which carry the stream key. */
+/** Scheme and host only: the path carries the stream key, and the app name alone cannot be told from a key. */
 internal fun withoutStreamKey(url: String): String {
-    val base = url.substringBefore('?')
-    val pathStart = base.indexOf('/', base.indexOf("://") + 3)
-    val keyStart = base.lastIndexOf('/')
-    return if (pathStart < 0 || keyStart <= pathStart) base else base.substring(0, keyStart) + "/***"
+    val schemeEnd = url.indexOf("://")
+    if (schemeEnd < 0) return "***"
+    val authority = url.substring(schemeEnd + 3).substringBefore('/').substringBefore('?').substringAfterLast('@')
+    return url.substring(0, schemeEnd + 3) + authority + "/***"
 }

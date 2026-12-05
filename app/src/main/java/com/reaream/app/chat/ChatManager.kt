@@ -63,7 +63,8 @@ class ChatManager(
 
         twitchSocket = openSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (!isCurrent(mySession)) {
+                val current = synchronized(lock) { (session == mySession).also { if (it) _isConnected.value = true } }
+                if (!current) {
                     webSocket.close(1000, "Disconnecting")
                     return
                 }
@@ -71,7 +72,6 @@ class ChatManager(
                 webSocket.send("PASS SCHMOOPIIE")
                 webSocket.send("NICK justinfan${(10000..99999).random()}")
                 webSocket.send("JOIN #${channel.lowercase()}")
-                _isConnected.value = true
                 Log.i(TAG, "Connected to Twitch chat: #$channel")
             }
 

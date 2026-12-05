@@ -253,7 +253,7 @@ class StreamingEngine {
 
     fun onAudioData(buffer: ByteArray, presentationTimeUs: Long, inputLevel: Float, outputLevel: Float) {
         if (!_state.value.isStreaming) return
-        _state.update { it.copy(inputAudioLevel = inputLevel, outputAudioLevel = outputLevel) }
+        _state.update { if (it.isStreaming) it.copy(inputAudioLevel = inputLevel, outputAudioLevel = outputLevel) else it }
         if (baseAudioTimestampUs < 0) baseAudioTimestampUs = presentationTimeUs
         val relativeUs = presentationTimeUs - baseAudioTimestampUs
         try {

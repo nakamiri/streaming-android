@@ -87,11 +87,11 @@ class RtmpIngestController internal constructor(
     private var metadata: StreamMetadata? = null
     private var videoDecoder: IngestDecoder? = null
     private var videoConfig: FlvVideoPacket.Config? = null
-    /** Config whose decoder could not be created yet (e.g. camera still owned the Surface). */
+    /** Config with no decoder yet: creation failed (e.g. camera still owned the Surface) or video decode is off. */
     private var pendingVideoConfig: FlvVideoPacket.Config? = null
     private var audioDecoder: IngestDecoder? = null
     private var audioConfig: FlvAudioPacket.AacConfig? = null
-    /** AAC config whose decoder could not be created; publishers send it only once. */
+    /** AAC config with no decoder yet: creation failed or audio decode is off. Publishers send it only once. */
     private var pendingAudioConfig: FlvAudioPacket.AacConfig? = null
     private var sourceWidth = 0
     private var sourceHeight = 0
