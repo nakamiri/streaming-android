@@ -21,36 +21,24 @@ class MapTileProvider {
     private val _mapBitmap = MutableStateFlow<Bitmap?>(null)
     val mapBitmap: StateFlow<Bitmap?> = _mapBitmap.asStateFlow()
 
-    private var lastFetchLat = 0.0
-    private var lastFetchLng = 0.0
-    private var lastFetchZoom = 0
-    private var lastShowMarker = true
-    private var fetching = false
+    private val gate = MapRequestGate()
 
     fun updateLocation(location: Location, zoom: Int, showMarker: Boolean = true) {
-        // Only re-fetch if moved significantly (~30m), zoom changed, or marker toggled
-        val dist = if (lastFetchLat != 0.0) {
-            val prev = Location("").apply { latitude = lastFetchLat; longitude = lastFetchLng }
-            prev.distanceTo(location)
-        } else Float.MAX_VALUE
+        gate.offer(MapRequest(location.latitude, location.longitude, zoom, showMarker))?.let(::fetch)
+    }
 
-        if (dist < 30f && lastFetchZoom == zoom && lastShowMarker == showMarker && _mapBitmap.value != null) return
-        if (fetching) return
-
-        lastFetchLat = location.latitude
-        lastFetchLng = location.longitude
-        lastFetchZoom = zoom
-        lastShowMarker = showMarker
-        fetching = true
-
+    private fun fetch(first: MapRequest) {
         scope.launch {
-            try {
-                val bitmap = fetchTileWithMarker(location.latitude, location.longitude, zoom, showMarker)
-                _mapBitmap.value = bitmap
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to fetch map tile", e)
-            } finally {
-                fetching = false
+            var request: MapRequest? = first
+            while (request != null) {
+                val bitmap = try {
+                    fetchTileWithMarker(request.latitude, request.longitude, request.zoom, request.showMarker)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to fetch map tile", e)
+                    null
+                }
+                if (bitmap != null) _mapBitmap.value = bitmap
+                request = gate.finished(published = bitmap != null)
             }
         }
     }
