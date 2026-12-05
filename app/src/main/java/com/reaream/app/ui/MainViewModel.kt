@@ -144,7 +144,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             locationProvider.location.collect { loc ->
                 streamingEngine.widgetRenderer.currentLocation.set(loc)
                 if (loc != null) {
-                    val mapConfig = settings.value.widgets.mapWidget
+                    // The widgets in effect, not the saved ones: a layout edit previews its zoom here.
+                    val mapConfig = streamingEngine.widgetSettingsRef.get().mapWidget
                     mapTileProvider.updateLocation(loc, mapConfig.zoom, mapConfig.showMarker)
                 }
             }
