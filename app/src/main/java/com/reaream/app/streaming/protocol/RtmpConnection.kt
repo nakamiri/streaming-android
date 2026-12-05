@@ -36,7 +36,7 @@ class RtmpConnection(
         suspendCancellableCoroutine { continuation ->
             val client = RtmpClient(object : ConnectChecker {
                 override fun onConnectionStarted(url: String) {
-                    Log.d(TAG, "Connection started: $url")
+                    Log.d(TAG, "Connection started: ${withoutStreamKey(url)}")
                 }
 
                 override fun onConnectionSuccess() {
@@ -214,4 +214,12 @@ class RtmpConnection(
     companion object {
         private const val TAG = "RtmpConnection"
     }
+}
+
+/** Scheme and host only: the path carries the stream key, and the app name alone cannot be told from a key. */
+internal fun withoutStreamKey(url: String): String {
+    val schemeEnd = url.indexOf("://")
+    if (schemeEnd < 0) return "***"
+    val authority = url.substring(schemeEnd + 3).substringBefore('/').substringBefore('?').substringAfterLast('@')
+    return url.substring(0, schemeEnd + 3) + authority + "/***"
 }

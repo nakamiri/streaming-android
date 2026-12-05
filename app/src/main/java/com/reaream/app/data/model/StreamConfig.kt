@@ -41,6 +41,14 @@ fun Int.clampAutoReconnectAttempts(): Int =
 fun Int.clampAutoReconnectDelaySeconds(): Int =
     coerceIn(MIN_AUTO_RECONNECT_DELAY_SECONDS, MAX_AUTO_RECONNECT_DELAY_SECONDS)
 
+/** Numbers typed into the stream form, kept inside what the encoders can be configured with. */
+fun StreamConfig.withEncoderLimits(): StreamConfig = copy(
+    videoBitrate = videoBitrate.coerceIn(100, 100_000),
+    audioBitrate = audioBitrate.coerceIn(32, 320),
+    fps = fps.coerceIn(1, 60),
+    srtLatency = srtLatency.coerceIn(0, 10_000),
+)
+
 @Serializable
 enum class AuthType {
     STREAM_KEY,

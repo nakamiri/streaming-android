@@ -30,6 +30,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -167,7 +168,7 @@ class StreamingEngine {
                 startTimeNanos = System.nanoTime()
                 baseAudioTimestampUs = -1L
                 totalBytesSent.set(0L)
-                _state.value = _state.value.copy(isStreaming = true, isConnecting = false, error = null)
+                _state.update { it.copy(isStreaming = true, isConnecting = false, error = null) }
 
                 val currentState = _state.value
                 if (currentState.videoWidth > 0 && currentState.videoHeight > 0) {
@@ -194,15 +195,13 @@ class StreamingEngine {
     }
 
     fun showError(message: String) {
-        _state.value = if (_state.value.isStreaming || _state.value.isConnecting) {
-            _state.value.copy(isConnecting = false, error = message)
-        } else {
-            StreamState(error = message)
+        _state.update {
+            if (it.isStreaming || it.isConnecting) it.copy(isConnecting = false, error = message) else StreamState(error = message)
         }
     }
 
     fun clearError() {
-        _state.value = _state.value.copy(error = null)
+        _state.update { it.copy(error = null) }
     }
 
     fun toggleThermalMitigation() {
@@ -215,10 +214,10 @@ class StreamingEngine {
             if (enabled) THERMAL_PREVIEW_FPS_WHILE_ENCODING else NORMAL_PREVIEW_FPS_WHILE_ENCODING,
         )
         applyRequestedVideoBitrate(computeRequestedVideoBitrateKbps())
-        _state.value = _state.value.copy(
+        _state.update { it.copy(
             adaptiveBitrateKbps = currentAdaptiveBitrateKbps,
             thermalMitigationEnabled = enabled,
-        )
+        ) }
         Log.i(TAG, "Thermal mitigation ${if (enabled) "enabled" else "disabled"}")
     }
 
@@ -254,7 +253,7 @@ class StreamingEngine {
 
     fun onAudioData(buffer: ByteArray, presentationTimeUs: Long, inputLevel: Float, outputLevel: Float) {
         if (!_state.value.isStreaming) return
-        _state.value = _state.value.copy(inputAudioLevel = inputLevel, outputAudioLevel = outputLevel)
+        _state.update { if (it.isStreaming) it.copy(inputAudioLevel = inputLevel, outputAudioLevel = outputLevel) else it }
         if (baseAudioTimestampUs < 0) baseAudioTimestampUs = presentationTimeUs
         val relativeUs = presentationTimeUs - baseAudioTimestampUs
         try {
@@ -376,7 +375,7 @@ class StreamingEngine {
             videoEncoderSurface = encSurface
             glPipeline.attachEncoderSurfaceSync(encSurface, encW, encH)
             connection?.updateVideoParameters(encW, encH, config.videoCodec)
-            _state.value = _state.value.copy(videoWidth = encW, videoHeight = encH, videoEncoderLabel = selected.label)
+            _state.update { it.copy(videoWidth = encW, videoHeight = encH, videoEncoderLabel = selected.label) }
 
             Log.i(
                 TAG,
@@ -667,14 +666,14 @@ class StreamingEngine {
                     else -> ConnectionQuality.GOOD
                 }
 
-                _state.value = _state.value.copy(
+                _state.update { it.copy(
                     bitrateKbps = bitrateKbps,
                     fps = fps,
                     droppedFramesPerSec = dropped,
                     uptime = elapsed,
                     connectionQuality = quality,
                     thermalMitigationEnabled = thermalMitigationEnabled,
-                )
+                ) }
 
                 val config = currentConfig
                 if (config != null && config.adaptiveBitrate && configuredBitrateKbps > 0 && videoEncoder != null) {
@@ -705,7 +704,7 @@ class StreamingEngine {
                         if (reduced < current) {
                             currentAdaptiveBitrateKbps = reduced
                             applyRequestedVideoBitrate(computeRequestedVideoBitrateKbps())
-                            _state.value = _state.value.copy(adaptiveBitrateKbps = reduced)
+                            _state.update { it.copy(adaptiveBitrateKbps = reduced) }
                         }
                     }
 
@@ -727,9 +726,9 @@ class StreamingEngine {
                                 thermalMitigationEnabled = thermalMitigationEnabled,
                             )
                         )
-                        _state.value = _state.value.copy(
+                        _state.update { it.copy(
                             adaptiveBitrateKbps = currentAdaptiveBitrateKbps,
-                        )
+                        ) }
                     }
                 }
             }
@@ -748,7 +747,7 @@ class StreamingEngine {
         if (targetKbps <= 0) return
         try {
             videoEncoder?.setParameters(Bundle().apply {
-                putInt(MediaFormat.KEY_BIT_RATE, targetKbps * 1000)
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, targetKbps * 1000)
             })
             Log.i(TAG, "Video bitrate target set to ${targetKbps}kbps")
         } catch (e: Exception) {
@@ -783,13 +782,13 @@ class StreamingEngine {
                 if (!isSessionActive(session) || !_state.value.isStreaming) return@launch
 
                 val attempt = index + 1
-                _state.value = _state.value.copy(
+                _state.update { it.copy(
                     isConnecting = true,
                     error = null,
                     connectionQuality = ConnectionQuality.UNKNOWN,
                     reconnectAttempt = attempt,
                     reconnectMaxAttempts = maxAttempts,
-                )
+                ) }
 
                 if (attempt > 1) {
                     delay(reconnectDelayMs)
@@ -825,13 +824,13 @@ class StreamingEngine {
                     latestVideoCodecConfig?.let {
                         createdConnection.sendVideo(it, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
                     }
-                    _state.value = _state.value.copy(
+                    _state.update { it.copy(
                         isConnecting = false,
                         error = null,
                         connectionQuality = ConnectionQuality.UNKNOWN,
                         reconnectAttempt = 0,
                         reconnectMaxAttempts = 0,
-                    )
+                    ) }
                     launchStatsUpdater(session)
                     reconnectJob = null
                     Log.i(TAG, "Stream reconnected on attempt $attempt")

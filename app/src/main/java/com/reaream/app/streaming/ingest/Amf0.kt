@@ -39,9 +39,14 @@ object Amf0 {
     private const val TYPED_OBJECT = 0x10
     private const val AVMPLUS_OBJECT = 0x11
 
+    // The reader recurses per nesting level; RTMP commands and onMetaData nest two or three deep.
+    private const val MAX_DEPTH = 32
+
     class Reader(private val data: ByteArray, offset: Int = 0, private val end: Int = data.size) {
         var position: Int = offset
             private set
+
+        private var depth = 0
 
         fun hasRemaining(): Boolean = position < end
 
@@ -52,19 +57,24 @@ object Amf0 {
                 BOOLEAN -> u8() != 0
                 STRING -> utf8(u16())
                 LONG_STRING -> utf8(u32().toInt())
-                OBJECT -> readProperties()
+                OBJECT -> nested { readProperties() }
                 TYPED_OBJECT -> {
                     utf8(u16()) // class name, ignored
-                    readProperties()
+                    nested { readProperties() }
                 }
                 ECMA_ARRAY -> {
                     u32() // associative count hint, unreliable in practice
-                    readProperties()
+                    nested { readProperties() }
                 }
                 STRICT_ARRAY -> {
-                    val count = u32().toInt()
-                    if (count < 0 || count > end - position) throw IOException("AMF0 strict array too large: $count")
-                    List(count) { readValue() }
+                    val count = u32()
+                    if (count > end - position) throw IOException("AMF0 strict array too large: $count")
+                    nested {
+                        // Grows as elements arrive, so a large count costs nothing until the data is there.
+                        val list = ArrayList<Any?>()
+                        repeat(count.toInt()) { list.add(readValue()) }
+                        list
+                    }
                 }
                 DATE -> {
                     val millis = java.lang.Double.longBitsToDouble(u64())
@@ -109,8 +119,18 @@ object Amf0 {
             }
         }
 
+        private inline fun <T> nested(read: () -> T): T {
+            if (depth >= MAX_DEPTH) throw IOException("AMF0 value nested deeper than $MAX_DEPTH")
+            depth++
+            try {
+                return read()
+            } finally {
+                depth--
+            }
+        }
+
         private fun need(count: Int) {
-            if (count < 0 || position + count > end) throw IOException("AMF0 payload truncated")
+            if (count < 0 || count > end - position) throw IOException("AMF0 payload truncated")
         }
 
         private fun u8(): Int {

@@ -317,6 +317,49 @@ class RtmpIngestControllerTest {
         assertTrue(factory.audio.isEmpty())
     }
 
+    @Test
+    fun `turning video decode on mid-publish uses the sequence header that arrived earlier`() {
+        controller.start(1935, decodeVideo = false, decodeAudio = true)
+        publish()
+        controller.onVideo(h264, 0)
+        assertTrue(factory.video.isEmpty())
+
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        controller.onVideo(frame(), 33)
+
+        assertSame(h264, factory.video.single().config)
+        assertEquals(1, factory.video.single().samples.size)
+    }
+
+    @Test
+    fun `turning audio decode on mid-publish uses the AAC config that arrived earlier`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = false)
+        publish()
+        controller.onAudio(aac, 0)
+
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        controller.onAudio(FlvAudioPacket.AacFrame(byteArrayOf(1)), 23)
+
+        assertSame(aac, factory.audio.single().config)
+        assertEquals(1, factory.audio.single().samples.size)
+    }
+
+    @Test
+    fun `decode turned off and on again restarts from the config already received`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        publish()
+        controller.onVideo(h264, 0)
+        controller.onAudio(aac, 0)
+
+        controller.start(1935, decodeVideo = false, decodeAudio = false)
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+
+        assertEquals(2, factory.video.size)
+        assertEquals(2, factory.audio.size)
+        assertSame(h264, factory.video.last().config)
+        assertSame(aac, factory.audio.last().config)
+    }
+
     // --- decoder recovery ---
 
     @Test

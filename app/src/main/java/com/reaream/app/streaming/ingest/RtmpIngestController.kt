@@ -87,11 +87,11 @@ class RtmpIngestController internal constructor(
     private var metadata: StreamMetadata? = null
     private var videoDecoder: IngestDecoder? = null
     private var videoConfig: FlvVideoPacket.Config? = null
-    /** Config whose decoder could not be created yet (e.g. camera still owned the Surface). */
+    /** Config with no decoder yet: creation failed (e.g. camera still owned the Surface) or video decode is off. */
     private var pendingVideoConfig: FlvVideoPacket.Config? = null
     private var audioDecoder: IngestDecoder? = null
     private var audioConfig: FlvAudioPacket.AacConfig? = null
-    /** AAC config whose decoder could not be created; publishers send it only once. */
+    /** AAC config with no decoder yet: creation failed or audio decode is off. Publishers send it only once. */
     private var pendingAudioConfig: FlvAudioPacket.AacConfig? = null
     private var sourceWidth = 0
     private var sourceHeight = 0
@@ -114,10 +114,21 @@ class RtmpIngestController internal constructor(
     fun start(port: Int, decodeVideo: Boolean, decodeAudio: Boolean) {
         val clamped = IngestAddresses.clampPort(port)
         if (server != null && clamped == this.port) {
-            if (this.decodeVideo && !decodeVideo) releaseVideoDecoder()
-            if (this.decodeAudio && !decodeAudio) releaseAudioDecoder()
+            // Publishers send each config once, so it is kept for when decoding is turned back on.
+            if (this.decodeVideo && !decodeVideo) {
+                val config = videoConfig ?: pendingVideoConfig
+                releaseVideoDecoder()
+                pendingVideoConfig = config
+            }
+            if (this.decodeAudio && !decodeAudio) {
+                val config = audioConfig ?: pendingAudioConfig
+                releaseAudioDecoder()
+                pendingAudioConfig = config
+            }
             this.decodeVideo = decodeVideo
             this.decodeAudio = decodeAudio
+            if (decodeVideo && videoDecoder == null) pendingVideoConfig?.let { configureVideo(it) }
+            if (decodeAudio && audioDecoder == null) pendingAudioConfig?.let { configureAudio(it) }
             return
         }
         stop()
@@ -206,7 +217,10 @@ class RtmpIngestController internal constructor(
 
     @Synchronized
     override fun onVideo(packet: FlvVideoPacket, timestampMs: Long) {
-        if (!decodeVideo) return
+        if (!decodeVideo) {
+            if (packet is FlvVideoPacket.Config) pendingVideoConfig = packet
+            return
+        }
         when (packet) {
             is FlvVideoPacket.Config -> configureVideo(packet)
             is FlvVideoPacket.Frame -> {
@@ -227,7 +241,10 @@ class RtmpIngestController internal constructor(
 
     @Synchronized
     override fun onAudio(packet: FlvAudioPacket, timestampMs: Long) {
-        if (!decodeAudio) return
+        if (!decodeAudio) {
+            if (packet is FlvAudioPacket.AacConfig) pendingAudioConfig = packet
+            return
+        }
         when (packet) {
             is FlvAudioPacket.AacConfig -> configureAudio(packet)
             is FlvAudioPacket.AacFrame -> audioDecoder?.submit(
@@ -325,7 +342,8 @@ class RtmpIngestController internal constructor(
     }
 
     private fun reportUnsupported(kind: String, reason: String) {
-        if (reportedUnsupported.add("$kind:$reason")) {
+        // Reasons can carry bytes chosen by the publisher (FourCC), so the set is capped.
+        if (reportedUnsupported.size < MAX_REPORTED_UNSUPPORTED && reportedUnsupported.add("$kind:$reason")) {
             logger.warn("Unsupported $kind: $reason")
             setError("未対応の${kind}形式です: $reason")
         }
@@ -400,6 +418,7 @@ class RtmpIngestController internal constructor(
         private const val HOLD_INTERVAL_NS = 100_000_000L
         private const val DEFAULT_WIDTH = 1920
         private const val DEFAULT_HEIGHT = 1080
+        private const val MAX_REPORTED_UNSUPPORTED = 32
     }
 }
 
