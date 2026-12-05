@@ -30,6 +30,12 @@ fun ReareamApp(
     val stopConfirmVisible by viewModel.stopConfirmVisible.collectAsStateWithLifecycle()
     val screenBlackoutEnabled by viewModel.screenBlackoutEnabled.collectAsStateWithLifecycle()
     val rtmpIngestStatus by viewModel.rtmpIngestStatus.collectAsStateWithLifecycle()
+    val youtubeAccount by viewModel.youtubeAuthManager.account.collectAsStateWithLifecycle()
+
+    // A new sign-in has no channel name yet; every screen shows the one fetched here.
+    LaunchedEffect(youtubeAccount) {
+        if (youtubeAccount?.channelName?.isBlank() == true) viewModel.youtubeApiClient.refreshSignedInChannel()
+    }
 
     // Handle system back: go to previous screen instead of exiting app
     BackHandler(enabled = currentScreen !is Screen.Stream) {
@@ -93,6 +99,7 @@ fun ReareamApp(
                 onBack = viewModel::navigateBack,
                 onSelectStream = viewModel::selectStream,
                 onDeleteStream = viewModel::deleteStream,
+                youtubeAccount = youtubeAccount,
             )
 
             is Screen.StreamEdit -> StreamEditScreen(
@@ -102,6 +109,7 @@ fun ReareamApp(
                 onBack = viewModel::navigateBack,
                 onSave = viewModel::updateStream,
                 youtubeAuthManager = viewModel.youtubeAuthManager,
+                youtubeAccount = youtubeAccount,
                 oauthCallback = viewModel.oauthCallback,
                 onSignOutYouTube = viewModel::signOutYouTube,
             )
@@ -145,6 +153,7 @@ fun ReareamApp(
                 },
                 youtubeAuthManager = viewModel.youtubeAuthManager,
                 youtubeApiClient = viewModel.youtubeApiClient,
+                youtubeAccount = youtubeAccount,
                 oauthCallback = viewModel.oauthCallback,
             )
         }

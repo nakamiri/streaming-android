@@ -65,6 +65,10 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
         }
     }
 
+    /** Fetches the signed-in account's channel and stores its name in the auth manager; null on failure. */
+    suspend fun refreshSignedInChannel(): ChannelInfo? =
+        listMyChannels().getOrNull()?.firstOrNull()?.also { authManager.setChannelName(it.title) }
+
     /**
      * List broadcasts by status. Valid statuses: "active", "upcoming", "completed", "all".
      */

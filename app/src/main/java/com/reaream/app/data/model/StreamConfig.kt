@@ -19,6 +19,7 @@ data class StreamConfig(
     val autoReconnectDelaySeconds: Int = DEFAULT_AUTO_RECONNECT_DELAY_SECONDS,
     val srtLatency: Int = 2000,
     val authType: AuthType = AuthType.STREAM_KEY,
+    // Unused: every stream uses the signed-in account, YouTubeAuthManager.account.
     val youtubeChannelId: String = "",
     val youtubeChannelName: String = "",
     val youtubeBroadcastTitle: String = "",

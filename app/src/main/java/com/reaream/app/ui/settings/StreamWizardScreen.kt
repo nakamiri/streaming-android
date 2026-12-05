@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.reaream.app.data.YouTubeAccount
 import com.reaream.app.data.YouTubeApiClient
 import com.reaream.app.data.YouTubeAuthManager
 import com.reaream.app.data.model.*
@@ -83,6 +84,7 @@ fun StreamWizardScreen(
     onSave: (StreamConfig) -> Unit,
     youtubeAuthManager: YouTubeAuthManager? = null,
     youtubeApiClient: YouTubeApiClient? = null,
+    youtubeAccount: YouTubeAccount? = null,
     oauthCallback: kotlinx.coroutines.flow.SharedFlow<Uri>? = null,
 ) {
     var step by remember { mutableIntStateOf(0) }
@@ -94,14 +96,9 @@ fun StreamWizardScreen(
 
     // YouTube OAuth state
     var useOAuth by remember { mutableStateOf(false) }
-    var isSignedIn by remember { mutableStateOf(youtubeAuthManager?.isSignedIn() == true) }
-    var channelName by remember { mutableStateOf(youtubeAuthManager?.getChannelName() ?: "") }
+    val isSignedIn = youtubeAccount != null
     var authError by remember { mutableStateOf<String?>(null) }
     var isAuthenticating by remember { mutableStateOf(false) }
-
-    // YouTube channel info (fetched after sign-in)
-    var channelId by remember { mutableStateOf("") }
-    var isLoadingChannel by remember { mutableStateOf(false) }
 
     // YouTube broadcast settings
     var broadcastTitle by remember { mutableStateOf("") }
@@ -139,11 +136,6 @@ fun StreamWizardScreen(
             isAuthenticating = true
             val success = youtubeAuthManager?.handleRedirect(uri) == true
             if (success) {
-                fetchChannelInfo(youtubeAuthManager, youtubeApiClient) { id, name ->
-                    channelId = id
-                    channelName = name
-                }
-                isSignedIn = true
                 authError = null
             } else {
                 authError = "認証に失敗しました。再試行してください。"
@@ -221,12 +213,11 @@ fun StreamWizardScreen(
                         Button(enabled = canProceed(step), onClick = {
                             val p = platform ?: return@Button
                             val config = if (isYouTubeOAuth) {
-                                val displayName = channelName.ifBlank { "OAuth" }
                                 val existingBroadcast = existingBroadcasts
                                     .firstOrNull { it.id == selectedBroadcastId }
                                     .takeIf { useExistingBroadcast }
                                 StreamConfig(
-                                    name = "YouTube ($displayName)",
+                                    name = "YouTube",
                                     url = "", // Will be set at stream start
                                     streamKey = "",
                                     protocol = p.protocol,
@@ -236,8 +227,6 @@ fun StreamWizardScreen(
                                     fps = quality.fps,
                                     videoCodec = p.videoCodec,
                                     authType = AuthType.YOUTUBE_OAUTH,
-                                    youtubeChannelId = channelId,
-                                    youtubeChannelName = displayName,
                                     youtubeBroadcastTitle = if (useExistingBroadcast) {
                                         existingBroadcast?.title.orEmpty()
                                     } else {
@@ -326,7 +315,7 @@ fun StreamWizardScreen(
                         if (isYouTubeOAuth) {
                             YouTubeAuthStep(
                                 isSignedIn = isSignedIn,
-                                channelName = channelName,
+                                channelName = youtubeAccount?.channelName.orEmpty(),
                                 authError = authError,
                                 isAuthenticating = isAuthenticating,
                                 onSignIn = {
@@ -334,9 +323,9 @@ fun StreamWizardScreen(
                                 },
                                 onSignOut = {
                                     youtubeAuthManager?.signOut()
-                                    isSignedIn = false
-                                    channelName = ""
-                                    channelId = ""
+                                    // Broadcasts listed so far belong to the account being left.
+                                    existingBroadcasts = emptyList()
+                                    selectedBroadcastId = null
                                 },
                             )
                         } else if (platform == Platform.YOUTUBE) {
@@ -821,6 +810,11 @@ private fun YouTubeAuthStep(
                     }
                 }
             }
+            Text(
+                YOUTUBE_ACCOUNT_SHARED_NOTE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         } else {
             if (isAuthenticating) {
                 Box(
@@ -1062,23 +1056,6 @@ private fun BroadcastStep(
     }
 }
 
-
-private suspend fun fetchChannelInfo(
-    authManager: YouTubeAuthManager?,
-    apiClient: YouTubeApiClient?,
-    onResult: (id: String, name: String) -> Unit,
-) {
-    apiClient?.listMyChannels()?.onSuccess { list ->
-        if (list.isNotEmpty()) {
-            authManager?.setChannelName(list[0].title)
-            onResult(list[0].id, list[0].title)
-        } else {
-            onResult("", "YouTube")
-        }
-    }?.onFailure {
-        onResult("", "YouTube")
-    }
-}
 
 @Composable
 private fun QualityStep(

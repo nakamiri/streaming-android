@@ -9,6 +9,9 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -66,6 +69,14 @@ class YouTubeAuthManager(private val context: Context) {
             context.deleteSharedPreferences(PREFS_NAME)
         },
     )
+
+    private val _account = MutableStateFlow(readAccount())
+
+    /** The signed-in account, shared by every account-linked stream; null while signed out. */
+    val account: StateFlow<YouTubeAccount?> = _account.asStateFlow()
+
+    private fun readAccount(): YouTubeAccount? =
+        if (isSignedIn()) YouTubeAccount(getChannelName().orEmpty()) else null
 
     fun isConfigured(): Boolean = clientId.isNotBlank()
 
@@ -161,7 +172,10 @@ class YouTubeAuthManager(private val context: Context) {
                         if (refreshToken != null) putString(KEY_REFRESH_TOKEN, refreshToken)
                     }
                     .remove(KEY_CODE_VERIFIER) // Clean up
+                    // The new token may belong to another account, so the stored name is not its name.
+                    .remove(KEY_CHANNEL_NAME)
                     .apply()
+                _account.value = readAccount()
 
                 Log.d(TAG, "Token exchange successful")
                 true
@@ -233,10 +247,12 @@ class YouTubeAuthManager(private val context: Context) {
 
     fun setChannelName(name: String) {
         prefs.edit().putString(KEY_CHANNEL_NAME, name).apply()
+        _account.value = readAccount()
     }
 
     fun signOut() {
         prefs.edit().clear().apply()
+        _account.value = null
     }
 
     private fun generateCodeVerifier(): String {

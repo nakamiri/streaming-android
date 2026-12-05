@@ -17,7 +17,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.net.Uri
+import com.reaream.app.data.YouTubeAccount
 import com.reaream.app.data.YouTubeAuthManager
+import com.reaream.app.data.youtubeChannelLabel
 import com.reaream.app.data.model.*
 import com.reaream.app.ui.Screen
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,6 +34,7 @@ fun StreamEditScreen(
     onBack: () -> Unit,
     onSave: (Int, StreamConfig) -> Unit,
     youtubeAuthManager: YouTubeAuthManager? = null,
+    youtubeAccount: YouTubeAccount? = null,
     oauthCallback: SharedFlow<Uri>? = null,
     onSignOutYouTube: (() -> Unit)? = null,
 ) {
@@ -62,7 +65,6 @@ fun StreamEditScreen(
     var youtubeBroadcastId by remember(stream) { mutableStateOf(stream.youtubeBroadcastId) }
 
     // YouTube OAuth state (only relevant when authType == YOUTUBE_OAUTH)
-    var channelName by remember { mutableStateOf(youtubeAuthManager?.getChannelName() ?: stream.youtubeChannelName) }
     var isAuthenticating by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -73,7 +75,6 @@ fun StreamEditScreen(
             isAuthenticating = true
             val success = youtubeAuthManager?.handleRedirect(uri) == true
             if (success) {
-                channelName = youtubeAuthManager?.getChannelName() ?: ""
                 authError = null
             } else {
                 authError = "認証に失敗しました"
@@ -117,7 +118,6 @@ fun StreamEditScreen(
                                         ?: DEFAULT_AUTO_RECONNECT_DELAY_SECONDS)
                                         .clampAutoReconnectDelaySeconds(),
                                 authType = stream.authType,
-                                youtubeChannelName = channelName,
                                 youtubeBroadcastTitle = stream.youtubeBroadcastTitle,
                                 youtubeBroadcastId = youtubeBroadcastId,
                                 youtubePrivacy = stream.youtubePrivacy,
@@ -441,9 +441,9 @@ fun StreamEditScreen(
                         CircularProgressIndicator(modifier = Modifier.size(16.dp))
                         Text("認証中...", fontSize = 13.sp)
                     }
-                } else if (youtubeAuthManager.isSignedIn()) {
+                } else if (youtubeAccount != null) {
                     ListItem(
-                        headlineContent = { Text(channelName.ifBlank { "YouTube" }) },
+                        headlineContent = { Text(youtubeChannelLabel(youtubeAccount)) },
                         supportingContent = { Text("ログイン済み") },
                         leadingContent = {
                             Icon(
@@ -466,6 +466,11 @@ fun StreamEditScreen(
                         },
                     )
                 } else {
+                    Text(
+                        text = youtubeChannelLabel(null),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp,
+                    )
                     OutlinedButton(
                         onClick = {
                             if (activity != null) {
@@ -487,6 +492,12 @@ fun StreamEditScreen(
                         fontSize = 12.sp,
                     )
                 }
+
+                Text(
+                    text = YOUTUBE_ACCOUNT_SHARED_NOTE,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
             }
 
             // YouTube Live settings (OAuth streams only)
@@ -558,6 +569,9 @@ fun StreamEditScreen(
         }
     }
 }
+
+internal const val YOUTUBE_ACCOUNT_SHARED_NOTE =
+    "YouTube アカウントはアプリ全体で 1 つです。切り替えると、アカウント連携したすべてのストリームがそのアカウントで配信されます。"
 
 /**
  * Recommended video bitrate presets (kbps) for a given resolution and fps.

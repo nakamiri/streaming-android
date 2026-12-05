@@ -11,6 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.reaream.app.data.YouTubeAccount
+import com.reaream.app.data.youtubeChannelLabel
 import com.reaream.app.data.model.AppSettings
 import com.reaream.app.data.model.AuthType
 import com.reaream.app.ui.Screen
@@ -23,6 +25,7 @@ fun StreamSettingsScreen(
     onBack: () -> Unit,
     onSelectStream: (Int) -> Unit,
     onDeleteStream: (Int) -> Unit,
+    youtubeAccount: YouTubeAccount? = null,
 ) {
     Scaffold(
         topBar = {
@@ -54,7 +57,7 @@ fun StreamSettingsScreen(
                     headlineContent = { Text(stream.name) },
                     supportingContent = {
                         if (stream.authType == AuthType.YOUTUBE_OAUTH) {
-                            val channel = stream.youtubeChannelName.ifBlank { "YouTube OAuth" }
+                            val channel = youtubeChannelLabel(youtubeAccount)
                             Text("YouTube – $channel / ${stream.resolution.displayName} @ ${stream.fps}fps")
                         } else {
                             Text("${stream.protocol.displayName} - ${stream.resolution.displayName} @ ${stream.fps}fps")
