@@ -86,6 +86,33 @@ class RtmpIngestServerTest {
 
     private fun events() = synchronized(listener.events) { listener.events.toList() }
 
+    /** Completes the RTMP handshake; the reply proves the server accepted this and every earlier connection. */
+    private fun handshake(): Socket = connect().also {
+        it.send(RtmpPublisherScript().bytes())
+        it.getInputStream().readNBytes(1 + 2 * RtmpServerHandshake.PACKET_SIZE)
+    }
+
+    private fun publish(): Socket = connect().also {
+        it.send(RtmpPublisherScript().connectAndPublish().bytes())
+    }
+
+    private fun Socket.sendVideo(timestamp: Int) {
+        val script = RtmpPublisherScript(includeHandshake = false)
+        script.media(RtmpMessageType.VIDEO, timestamp, avcKeyFrame())
+        send(script.bytes())
+    }
+
+    private fun assertStillOpen(socket: Socket) {
+        socket.soTimeout = 200
+        val read = runCatching { socket.getInputStream().read() }
+        assertTrue("connection was closed: $read", read.exceptionOrNull() is SocketTimeoutException)
+    }
+
+    private fun assertClosedByServer(socket: Socket) {
+        val read = runCatching { socket.getInputStream().readAllBytes() }
+        assertFalse("connection is still open", read.exceptionOrNull() is SocketTimeoutException)
+    }
+
     @Test
     fun `publisher connects and its video is delivered`() {
         startServer()
@@ -186,7 +213,8 @@ class RtmpIngestServerTest {
         startServer()
         val stranger = connect()
         stranger.send("GET / HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray())
-        waitUntil("stranger disconnected") { callbacks.events.contains("disconnected") }
+        assertClosedByServer(stranger)
+        assertEquals(listOf("listening"), callbacks.events.toList())
 
         val camera = connect()
         camera.send(RtmpPublisherScript().connectAndPublish().bytes())
@@ -217,6 +245,83 @@ class RtmpIngestServerTest {
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previousHandler)
         }
+    }
+
+    @Test
+    fun `connection that sends nothing does not interrupt the live publisher`() {
+        startServer()
+        val camera = publish()
+        waitUntil("publish") { events() == listOf("start:live/stream") }
+
+        connect()
+        handshake()
+        camera.sendVideo(0)
+
+        waitUntil("video from the live publisher") { listener.videoPackets.size == 1 }
+        assertEquals(listOf("start:live/stream"), events())
+        assertEquals(listOf("listening", "connected"), callbacks.events.toList())
+    }
+
+    @Test
+    fun `newcomer replaces the live publisher only when it reaches publish`() {
+        startServer()
+        val camera = publish()
+        waitUntil("first publish") { events() == listOf("start:live/stream") }
+
+        val newcomer = handshake()
+        newcomer.send(
+            RtmpPublisherScript(includeHandshake = false).apply {
+                command(3, 0, "connect", 1.0, mapOf("app" to "live"))
+            }.bytes(),
+        )
+        // The connect reply shows the server handled the newcomer's command before the camera sends more.
+        newcomer.getInputStream().read()
+        camera.sendVideo(0)
+        waitUntil("video from the live publisher") { listener.videoPackets.size == 1 }
+        assertEquals(listOf("listening", "connected"), callbacks.events.toList())
+
+        newcomer.send(
+            RtmpPublisherScript(includeHandshake = false).apply {
+                command(3, 0, "createStream", 2.0, null)
+                command(8, 1, "publish", 3.0, null, "stream", "live")
+                media(RtmpMessageType.VIDEO, 0, avcSequenceHeader())
+            }.bytes(),
+        )
+
+        waitUntil("video from the newcomer") { listener.videoPackets.size == 2 }
+        assertClosedByServer(camera)
+        Thread.sleep(200)
+        assertEquals(listOf("start:live/stream", "start:live/stream"), events())
+        assertEquals(listOf("listening", "connected", "connected"), callbacks.events.toList())
+    }
+
+    @Test
+    fun `connection that closes before publishing reports no disconnect`() {
+        startServer()
+        val camera = publish()
+        waitUntil("publish") { events() == listOf("start:live/stream") }
+
+        handshake().close()
+        val stranger = connect()
+        stranger.send("GET / HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray())
+        assertClosedByServer(stranger)
+
+        Thread.sleep(200)
+        camera.sendVideo(0)
+        waitUntil("video from the live publisher") { listener.videoPackets.size == 1 }
+        assertEquals(listOf("start:live/stream"), events())
+        assertEquals(listOf("listening", "connected"), callbacks.events.toList())
+    }
+
+    @Test
+    fun `stop closes connections that have not published`() {
+        val server = startServer()
+        val waiting = List(2) { handshake() }
+
+        server.stop()
+
+        waiting.forEach { assertClosedByServer(it) }
+        assertEquals(listOf("listening"), callbacks.events.toList())
     }
 
     @Test

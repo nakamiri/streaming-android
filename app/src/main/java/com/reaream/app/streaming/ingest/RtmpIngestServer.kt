@@ -13,11 +13,11 @@ interface RtmpIngestServerHandle {
 }
 
 /**
- * Listens for RTMP publishers on [port] and runs one [RtmpServerSession] at a time.
+ * Listens for RTMP publishers on [port] and forwards the events of one [RtmpServerSession] at a time.
  *
- * A new connection replaces the current one, so a source that reconnects after a
- * Wi-Fi drop is accepted immediately instead of waiting for the old socket to time out.
- * Events from replaced sessions are not forwarded.
+ * A connection takes over when it reaches `publish`, not when it connects, so a source that reconnects
+ * after a Wi-Fi drop replaces its old socket at once while a connection that never publishes disturbs nothing.
+ * Only the session that published last is reported; connections before `publish` and replaced ones are silent.
  */
 class RtmpIngestServer internal constructor(
     private val port: Int,
@@ -40,15 +40,20 @@ class RtmpIngestServer internal constructor(
         fun onServerError(message: String) {}
     }
 
-    private val activeSessionId = AtomicInteger(0)
+    private val nextSessionId = AtomicInteger(0)
 
     @Volatile private var serverSocket: ServerSocket? = null
-    @Volatile private var clientSocket: Socket? = null
     @Volatile private var running = false
     private var acceptThread: Thread? = null
 
-    /** Makes stop() and the hand-over of an accepted socket to a session exclude each other. */
+    /** Guards which session is active and which are waiting; never held while calling out. */
     private val sessionLock = Any()
+    @Volatile private var activeSessionId = NO_SESSION
+    private var activeSocket: Socket? = null
+    private val waitingSockets = LinkedHashMap<Int, Socket>()
+
+    /** Keeps "is this session active" and the call it allows together; stop() must never take it. */
+    private val forwardLock = Any()
 
     @Synchronized
     override fun start() {
@@ -76,9 +81,11 @@ class RtmpIngestServer internal constructor(
         val listening = serverSocket
         synchronized(sessionLock) {
             serverSocket = null
-            activeSessionId.incrementAndGet()
-            closeQuietly(clientSocket)
-            clientSocket = null
+            activeSessionId = NO_SESSION
+            closeQuietly(activeSocket)
+            activeSocket = null
+            waitingSockets.values.forEach(::closeQuietly)
+            waitingSockets.clear()
         }
         closeQuietly(listening)
         acceptThread?.join(1000)
@@ -102,9 +109,7 @@ class RtmpIngestServer internal constructor(
                     closeQuietly(socket)
                     return
                 }
-                closeQuietly(clientSocket)
-                clientSocket = socket
-                activeSessionId.incrementAndGet()
+                nextSessionId.incrementAndGet().also { waitingSockets[it] = socket }
             }
             Thread({ runSession(socket, sessionId) }, "RtmpIngestSession-$sessionId").start()
         }
@@ -113,7 +118,6 @@ class RtmpIngestServer internal constructor(
     private fun runSession(socket: Socket, sessionId: Int) {
         val remote = socket.inetAddress?.hostAddress ?: "unknown"
         log("client connected: $remote")
-        callbacks.onClientConnected(remote)
         var error: String? = null
         try {
             socket.tcpNoDelay = true
@@ -122,45 +126,70 @@ class RtmpIngestServer internal constructor(
             RtmpServerSession(
                 input = socket.getInputStream(),
                 output = socket.getOutputStream(),
-                listener = SessionScopedListener(sessionId),
+                listener = SessionScopedListener(sessionId, socket, remote),
                 log = log,
             ).run()
         } catch (e: Throwable) {
             // Errors too: left uncaught on this thread they would end the whole app, not just this connection.
-            if (activeSessionId.get() == sessionId) {
-                error = e.message ?: e.javaClass.simpleName
-                log("session error: $error")
-            }
+            error = e.message ?: e.javaClass.simpleName
+            log("session $sessionId error: $error")
         } finally {
             closeQuietly(socket)
-            if (activeSessionId.get() == sessionId) {
-                callbacks.onClientDisconnected(remote, error)
+            synchronized(forwardLock) {
+                if (release(sessionId)) callbacks.onClientDisconnected(remote, error)
             }
         }
     }
 
-    private inner class SessionScopedListener(private val sessionId: Int) : RtmpPublishListener {
-        private fun active() = activeSessionId.get() == sessionId
+    /** Makes a waiting session the active one and closes the session it replaces. */
+    private fun promote(sessionId: Int, socket: Socket): Boolean = synchronized(sessionLock) {
+        // A session closed by stop() can still find a publish in its read buffer.
+        if (waitingSockets.remove(sessionId) == null) return false
+        activeSessionId = sessionId
+        closeQuietly(activeSocket)
+        activeSocket = socket
+        true
+    }
+
+    /** Forgets an ended session and tells whether it was the active one. */
+    private fun release(sessionId: Int): Boolean = synchronized(sessionLock) {
+        waitingSockets.remove(sessionId)
+        if (activeSessionId != sessionId) return false
+        activeSessionId = NO_SESSION
+        activeSocket = null
+        true
+    }
+
+    private inner class SessionScopedListener(
+        private val sessionId: Int,
+        private val socket: Socket,
+        private val remote: String,
+    ) : RtmpPublishListener {
+        private inline fun ifActive(forward: () -> Unit) {
+            synchronized(forwardLock) {
+                if (activeSessionId == sessionId) forward()
+            }
+        }
 
         override fun onPublishStart(app: String, streamName: String) {
-            if (active()) publishListener.onPublishStart(app, streamName)
+            synchronized(forwardLock) {
+                if (activeSessionId != sessionId) {
+                    if (!promote(sessionId, socket)) return
+                    callbacks.onClientConnected(remote)
+                }
+                publishListener.onPublishStart(app, streamName)
+            }
         }
 
-        override fun onMetadata(metadata: StreamMetadata) {
-            if (active()) publishListener.onMetadata(metadata)
-        }
+        override fun onMetadata(metadata: StreamMetadata) = ifActive { publishListener.onMetadata(metadata) }
 
-        override fun onVideo(packet: FlvVideoPacket, timestampMs: Long) {
-            if (active()) publishListener.onVideo(packet, timestampMs)
-        }
+        override fun onVideo(packet: FlvVideoPacket, timestampMs: Long) =
+            ifActive { publishListener.onVideo(packet, timestampMs) }
 
-        override fun onAudio(packet: FlvAudioPacket, timestampMs: Long) {
-            if (active()) publishListener.onAudio(packet, timestampMs)
-        }
+        override fun onAudio(packet: FlvAudioPacket, timestampMs: Long) =
+            ifActive { publishListener.onAudio(packet, timestampMs) }
 
-        override fun onPublishStop() {
-            if (active()) publishListener.onPublishStop()
-        }
+        override fun onPublishStop() = ifActive { publishListener.onPublishStop() }
     }
 
     private fun closeQuietly(closeable: java.io.Closeable?) {
@@ -171,6 +200,7 @@ class RtmpIngestServer internal constructor(
     }
 
     companion object {
+        private const val NO_SESSION = 0
         private const val READ_TIMEOUT_MS = 10_000
         private const val RECEIVE_BUFFER_BYTES = 1024 * 1024
     }
