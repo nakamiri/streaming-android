@@ -1,0 +1,191 @@
+package com.reaream.app.streaming.ingest
+
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import java.net.ConnectException
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.Collections
+
+/** Runs the server on a real loopback socket, the way the camera talks to it over Wi-Fi. */
+class RtmpIngestServerTest {
+
+    private class RecordingCallbacks : RtmpIngestServer.Callbacks {
+        val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+        override fun onListening(port: Int) {
+            events += "listening"
+        }
+
+        override fun onClientConnected(remoteAddress: String) {
+            events += "connected"
+        }
+
+        override fun onClientDisconnected(remoteAddress: String, error: String?) {
+            events += "disconnected"
+        }
+
+        override fun onServerError(message: String) {
+            events += "error:$message"
+        }
+    }
+
+    private lateinit var listener: RecordingPublishListener
+    private lateinit var callbacks: RecordingCallbacks
+    private var port = 0
+    private var server: RtmpIngestServer? = null
+    private val clients = mutableListOf<Socket>()
+
+    @Before
+    fun setUp() {
+        listener = RecordingPublishListener()
+        callbacks = RecordingCallbacks()
+        port = ServerSocket(0).use { it.localPort }
+    }
+
+    @After
+    fun tearDown() {
+        clients.forEach { runCatching { it.close() } }
+        server?.stop()
+    }
+
+    private fun startServer(): RtmpIngestServer =
+        RtmpIngestServer(port, listener, callbacks).also {
+            server = it
+            it.start()
+        }
+
+    private fun connect(): Socket = Socket().also {
+        it.connect(InetSocketAddress("127.0.0.1", port), 2000)
+        it.soTimeout = 2000
+        clients += it
+    }
+
+    private fun Socket.send(bytes: ByteArray) {
+        getOutputStream().apply {
+            write(bytes)
+            flush()
+        }
+    }
+
+    private fun waitUntil(description: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5000
+        while (!condition()) {
+            if (System.currentTimeMillis() > deadline) fail("Timed out waiting for $description")
+            Thread.sleep(10)
+        }
+    }
+
+    private fun events() = synchronized(listener.events) { listener.events.toList() }
+
+    @Test
+    fun `publisher connects and its video is delivered`() {
+        startServer()
+        val camera = connect()
+
+        camera.send(
+            RtmpPublisherScript().connectAndPublish().apply {
+                media(RtmpMessageType.VIDEO, 0, avcSequenceHeader())
+                media(RtmpMessageType.VIDEO, 33, avcKeyFrame())
+            }.bytes(),
+        )
+
+        waitUntil("two video packets") { listener.videoPackets.size == 2 }
+        assertEquals(listOf("start:live/stream"), events())
+        assertEquals(listOf("listening", "connected"), callbacks.events.toList())
+
+        camera.close()
+        waitUntil("publish stop") { events().contains("stop") }
+        waitUntil("disconnect") { callbacks.events.contains("disconnected") }
+    }
+
+    @Test
+    fun `reconnecting camera replaces a connection that was left half open`() {
+        startServer()
+        val stale = connect()
+        stale.send(RtmpPublisherScript().connectAndPublish().bytes())
+        waitUntil("first publish") { events() == listOf("start:live/stream") }
+
+        // Wi-Fi dropped: the camera reconnects while the old socket is still open on our side.
+        val fresh = connect()
+        fresh.send(
+            RtmpPublisherScript().connectAndPublish().apply {
+                media(RtmpMessageType.VIDEO, 0, avcSequenceHeader())
+            }.bytes(),
+        )
+
+        waitUntil("second publish") { events().count { it.startsWith("start:") } == 2 }
+        waitUntil("video from the new connection") { listener.videoPackets.size == 1 }
+        // The replaced session ends quietly: no stop or disconnect that would tear down the new one.
+        Thread.sleep(200)
+        assertEquals(listOf("start:live/stream", "start:live/stream"), events())
+        assertEquals(listOf("listening", "connected", "connected"), callbacks.events.toList())
+
+        // The server closed the stale socket: reading ends (EOF or reset) instead of timing out.
+        val staleRead = runCatching { stale.getInputStream().readAllBytes() }
+        assertFalse(
+            "stale connection is still open",
+            staleRead.exceptionOrNull() is java.net.SocketTimeoutException,
+        )
+
+        fresh.close()
+        waitUntil("stop from the new connection") { events().last() == "stop" }
+        waitUntil("disconnect") { callbacks.events.last() == "disconnected" }
+    }
+
+    @Test
+    fun `stop closes the publisher and reports nothing afterwards`() {
+        val server = startServer()
+        val camera = connect()
+        camera.send(RtmpPublisherScript().connectAndPublish().bytes())
+        waitUntil("publish") { events() == listOf("start:live/stream") }
+
+        server.stop()
+
+        Thread.sleep(200)
+        assertEquals(listOf("start:live/stream"), events())
+        assertEquals(listOf("listening", "connected"), callbacks.events.toList())
+        assertThrows(ConnectException::class.java) {
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 1000) }
+        }
+    }
+
+    @Test
+    fun `port in use is reported as a server error`() {
+        ServerSocket().use { blocker ->
+            blocker.bind(InetSocketAddress(port))
+
+            startServer()
+
+            val error = callbacks.events.single()
+            assertTrue(error, error.startsWith("error:") && error.contains("$port"))
+        }
+    }
+
+    @Test
+    fun `server can listen again on the same port after stop`() {
+        startServer().stop()
+
+        startServer()
+        val camera = connect()
+        camera.send(RtmpPublisherScript().connectAndPublish().bytes())
+
+        waitUntil("publish after restart") { events() == listOf("start:live/stream") }
+    }
+
+    @Test
+    fun `garbage from a stranger on the port ends only that connection`() {
+        startServer()
+        val stranger = connect()
+        stranger.send("GET / HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray())
+        waitUntil("stranger disconnected") { callbacks.events.contains("disconnected") }
+
+        val camera = connect()
+        camera.send(RtmpPublisherScript().connectAndPublish().bytes())
+
+        waitUntil("camera publish") { events() == listOf("start:live/stream") }
+    }
+}

@@ -173,7 +173,10 @@ fun StreamInfoOverlay(
 
         if (showStreamInfo) {
             val resLabel = if (streamState.videoWidth > 0) {
-                "${streamState.videoWidth}x${streamState.videoHeight}"
+                listOfNotNull(
+                    "${streamState.videoWidth}x${streamState.videoHeight}",
+                    streamState.videoEncoderLabel?.let { "($it encode)" },
+                ).joinToString(" ")
             } else {
                 settings.currentStream.resolution.displayName
             }

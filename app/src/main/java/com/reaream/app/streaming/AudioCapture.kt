@@ -9,10 +9,9 @@ import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import com.reaream.app.data.model.AudioInputMode
+import com.reaream.app.streaming.ingest.ExternalAudioPacer
 import kotlinx.coroutines.*
 import kotlin.math.PI
-import kotlin.math.sin
-import kotlin.math.roundToInt
 
 class AudioCapture(
     private val onAudioData: (ByteArray, Long, Float, Float) -> Unit,
@@ -33,6 +32,29 @@ class AudioCapture(
     @Volatile
     var toneFrequencyHz: Int = DEFAULT_TONE_FREQUENCY_HZ
 
+    /**
+     * Channels of the PCM handed to [onAudioData]: 1 or 2. Set before [start] and keep it
+     * for the whole stream (the encoder's channel count follows it). Microphone and test
+     * tone are mono and get copied to both channels; RTMP receive keeps the source's stereo.
+     */
+    @Volatile
+    var outputChannels: Int = 1
+        set(value) {
+            require(value == 1 || value == 2) { "Unsupported channel count $value" }
+            field = value
+        }
+
+    // RTMP_RECEIVE mode: PCM is pushed from the ingest decoder, silence fills gaps.
+    private val externalFeed = ExternalPcmFeed(
+        sampleRate = SAMPLE_RATE,
+        pacer = ExternalAudioPacer(sampleRate = SAMPLE_RATE),
+        nanoTime = System::nanoTime,
+        isMuted = { isMuted },
+        gain = { gain },
+        onAudioData = onAudioData,
+        maxSilenceFrames = MAX_SILENCE_FRAMES,
+    )
+
     fun start(context: android.content.Context): Boolean {
         // Stop any existing capture before starting a new one
         if (audioRecord != null || captureJob != null) {
@@ -52,6 +74,12 @@ class AudioCapture(
         if (inputMode == AudioInputMode.TEST_TONE) {
             startTestToneCapture(bufferSize)
             Log.i(TAG, "Audio capture started")
+            return true
+        }
+
+        if (inputMode == AudioInputMode.RTMP_RECEIVE) {
+            startExternalCapture()
+            Log.i(TAG, "Audio capture started (RTMP receive)")
             return true
         }
 
@@ -88,10 +116,15 @@ class AudioCapture(
                     val timestampUs = framesCaptured * MICROS_PER_SECOND / SAMPLE_RATE
                     val inputLevel = calculatePcm16Level(buffer, frameAlignedRead)
                     if (isMuted) {
-                        onAudioData(ByteArray(frameAlignedRead), timestampUs, inputLevel, 0f)
+                        onAudioData(ByteArray(frameAlignedRead * outputChannels), timestampUs, inputLevel, 0f)
                     } else {
                         val output = applyGain(buffer, frameAlignedRead, gain)
-                        onAudioData(output, timestampUs, inputLevel, calculatePcm16Level(output, frameAlignedRead))
+                        onAudioData(
+                            toOutputChannels(output),
+                            timestampUs,
+                            inputLevel,
+                            calculatePcm16Level(output, frameAlignedRead),
+                        )
                     }
                     framesCaptured += frameAlignedRead / BYTES_PER_FRAME
                 } else if (read < 0 && read != AudioRecord.ERROR_INVALID_OPERATION) {
@@ -104,7 +137,26 @@ class AudioCapture(
         return true
     }
 
+    /**
+     * Feeds 44.1 kHz stereo PCM16 received over RTMP. Ignored unless capture is running in
+     * [AudioInputMode.RTMP_RECEIVE] mode.
+     */
+    fun pushExternalPcm(pcm: ByteArray) {
+        externalFeed.push(pcm)
+    }
+
+    private fun startExternalCapture() {
+        externalFeed.start(outputChannels)
+        captureJob = scope.launch {
+            while (isActive) {
+                delay(EXTERNAL_SILENCE_CHECK_MS)
+                externalFeed.fillSilence()
+            }
+        }
+    }
+
     fun stop() {
+        externalFeed.stop()
         captureJob?.cancel()
         captureJob = null
         try {
@@ -136,12 +188,15 @@ class AudioCapture(
                 val inputLevel = calculatePcm16Level(generated.pcm, generated.pcm.size)
                 val pcm = if (isMuted) ByteArray(chunkSize) else generated.pcm
                 val outputLevel = if (isMuted) 0f else inputLevel
-                onAudioData(pcm, timestampUs, inputLevel, outputLevel)
+                onAudioData(toOutputChannels(pcm), timestampUs, inputLevel, outputLevel)
                 framesCaptured += chunkSize / BYTES_PER_FRAME
                 delay((chunkSize / BYTES_PER_FRAME) * MILLIS_PER_SECOND / SAMPLE_RATE)
             }
         }
     }
+
+    private fun toOutputChannels(mono: ByteArray): ByteArray =
+        if (outputChannels == 2) monoToStereoPcm16(mono, mono.size) else mono
 
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(
@@ -179,6 +234,8 @@ class AudioCapture(
         private const val DEFAULT_TONE_FREQUENCY_HZ = 1000
         private const val MIN_TONE_FREQUENCY_HZ = 220
         private const val MAX_TONE_FREQUENCY_HZ = 2000
+        private const val EXTERNAL_SILENCE_CHECK_MS = 20L
+        private const val MAX_SILENCE_FRAMES = 44_100L
         private val AUDIO_SOURCES = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
@@ -190,65 +247,4 @@ private fun audioSourceName(audioSource: Int): String = when (audioSource) {
     MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
     MediaRecorder.AudioSource.MIC -> "MIC"
     else -> audioSource.toString()
-}
-
-internal data class GeneratedTonePcm(
-    val pcm: ByteArray,
-    val nextPhase: Double,
-)
-
-internal fun calculatePcm16Level(source: ByteArray, size: Int): Float {
-    if (size <= 1) return 0f
-    var sumSquares = 0.0
-    var samples = 0
-    var index = 0
-    while (index + 1 < size) {
-        val sample = ((source[index + 1].toInt() shl 8) or (source[index].toInt() and 0xFF)).toShort().toInt()
-        sumSquares += sample.toDouble() * sample.toDouble()
-        samples++
-        index += 2
-    }
-    if (samples == 0) return 0f
-    val rms = kotlin.math.sqrt(sumSquares / samples)
-    return (rms / Short.MAX_VALUE).toFloat().coerceIn(0f, 1f)
-}
-
-internal fun generateTonePcm16(
-    size: Int,
-    gain: Float,
-    angularStep: Double,
-    phase: Double,
-): GeneratedTonePcm {
-    val output = ByteArray(size)
-    val amplitude = (Short.MAX_VALUE * 0.25f * gain.coerceAtLeast(0f)).roundToInt()
-    var currentPhase = phase
-    var index = 0
-    while (index + 1 < size) {
-        val sample = (sin(currentPhase) * amplitude)
-            .roundToInt()
-            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-        output[index] = (sample and 0xFF).toByte()
-        output[index + 1] = ((sample shr 8) and 0xFF).toByte()
-        currentPhase += angularStep
-        if (currentPhase >= 2.0 * PI) currentPhase -= 2.0 * PI
-        index += 2
-    }
-    return GeneratedTonePcm(output, currentPhase)
-}
-
-internal fun applyGain(source: ByteArray, size: Int, gain: Float): ByteArray {
-    val output = source.copyOf(size)
-    if (gain == 1f) return output
-
-    var index = 0
-    while (index + 1 < size) {
-        val sample = ((output[index + 1].toInt() shl 8) or (output[index].toInt() and 0xFF)).toShort().toInt()
-        val scaled = (sample * gain)
-            .roundToInt()
-            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-        output[index] = (scaled and 0xFF).toByte()
-        output[index + 1] = ((scaled shr 8) and 0xFF).toByte()
-        index += 2
-    }
-    return output
 }

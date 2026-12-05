@@ -59,6 +59,8 @@ import com.reaream.app.data.model.AudioInputMode
 import com.reaream.app.data.model.Resolution
 import com.reaream.app.data.model.VideoStabilizationMode
 import com.reaream.app.streaming.StreamingEngine
+import com.reaream.app.data.model.VideoSourceMode
+import com.reaream.app.streaming.ingest.RtmpIngestStatus
 import com.reaream.app.chat.ChatMessage
 
 @Composable
@@ -100,7 +102,11 @@ fun StreamScreen(
     stopConfirmVisible: Boolean = false,
     onConfirmStop: ((endBroadcast: Boolean) -> Unit)? = null,
     onDismissStopConfirm: (() -> Unit)? = null,
+    rtmpIngestStatus: RtmpIngestStatus = RtmpIngestStatus(),
 ) {
+    val videoFromRtmp = settings.camera.videoSource == VideoSourceMode.RTMP_RECEIVE
+    val rtmpIngestActive = videoFromRtmp || settings.audio.inputMode == AudioInputMode.RTMP_RECEIVE
+    val ingestStatusLine = if (rtmpIngestActive) rtmpIngestStatusLine(rtmpIngestStatus, videoFromRtmp) else null
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     var zoomRatio by remember { mutableFloatStateOf(1.0f) }
@@ -190,6 +196,7 @@ fun StreamScreen(
         ) {
             CameraPreview(
                 engine = engine,
+                cameraEnabled = !videoFromRtmp,
                 useFrontCamera = settings.camera.useFrontCamera,
                 stabilizationMode = settings.camera.stabilizationMode,
                 torchEnabled = torchEnabled,
@@ -215,6 +222,14 @@ fun StreamScreen(
                 onUpdateWidgets = ::updateEditingWidgets,
                 onRecheckPermission = onRecheckPermission,
             )
+
+            if (rtmpIngestActive && !widgetEditMode) {
+                RtmpIngestOverlay(
+                    status = rtmpIngestStatus,
+                    videoFromRtmp = videoFromRtmp,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
 
             if (streamState.isStreaming && screenBlackoutEnabled) {
                 Box(
@@ -248,6 +263,8 @@ fun StreamScreen(
                     screenBlackoutEnabled = screenBlackoutEnabled,
                     onZoomChange = { zoomRatio = it },
                     onEditWidgets = ::toggleWidgetsPanel,
+                    showCameraControls = !videoFromRtmp,
+                    ingestStatusLine = ingestStatusLine,
                 )
             } else {
                 PortraitOverlay(
@@ -271,6 +288,8 @@ fun StreamScreen(
                     screenBlackoutEnabled = screenBlackoutEnabled,
                     onZoomChange = { zoomRatio = it },
                     onEditWidgets = ::toggleWidgetsPanel,
+                    showCameraControls = !videoFromRtmp,
+                    ingestStatusLine = ingestStatusLine,
                 )
             }
         }
@@ -587,7 +606,7 @@ private fun LiveStreamSettingsDialog(
                             androidx.compose.material3.FilterChip(
                                 selected = audio.inputMode == mode,
                                 onClick = { onSetAudioInputMode(mode) },
-                                label = { Text(if (mode == AudioInputMode.MICROPHONE) "Microphone" else "Test Tone") },
+                                label = { Text(mode.displayName) },
                             )
                         }
                     }
@@ -731,6 +750,8 @@ private fun LandscapeOverlay(
     screenBlackoutEnabled: Boolean,
     onZoomChange: (Float) -> Unit,
     onEditWidgets: () -> Unit,
+    showCameraControls: Boolean,
+    ingestStatusLine: RtmpIngestStatusLine?,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         if (settings.display.showStreamInfo || settings.display.showDeviceTemperature) {
@@ -768,6 +789,8 @@ private fun LandscapeOverlay(
             minZoomRatio = minZoomRatio,
             maxZoomRatio = maxZoomRatio,
             hasWidgets = hasWidgets,
+            showCameraControls = showCameraControls,
+            ingestStatusLine = ingestStatusLine,
             onToggleStreaming = onToggleStreaming,
             onToggleMute = onToggleMute,
             onToggleTorch = onToggleTorch,
@@ -805,6 +828,8 @@ private fun PortraitOverlay(
     screenBlackoutEnabled: Boolean,
     onZoomChange: (Float) -> Unit,
     onEditWidgets: () -> Unit,
+    showCameraControls: Boolean,
+    ingestStatusLine: RtmpIngestStatusLine?,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -848,6 +873,8 @@ private fun PortraitOverlay(
             minZoomRatio = minZoomRatio,
             maxZoomRatio = maxZoomRatio,
             hasWidgets = hasWidgets,
+            showCameraControls = showCameraControls,
+            ingestStatusLine = ingestStatusLine,
             onToggleStreaming = onToggleStreaming,
             onToggleMute = onToggleMute,
             onToggleTorch = onToggleTorch,
@@ -871,6 +898,7 @@ fun CameraPreview(
     stabilizationMode: VideoStabilizationMode,
     torchEnabled: Boolean,
     modifier: Modifier = Modifier,
+    cameraEnabled: Boolean = true,
     zoomRatio: Float = 1.0f,
     fps: Int = 30,
     resolution: Resolution = Resolution.HD_720,
@@ -905,12 +933,17 @@ fun CameraPreview(
         glPipeline.setFrontCamera(useFrontCamera)
     }
 
-    DisposableEffect(cameraSelector, fps, resolution, displayRotation, stabilizationMode) {
+    DisposableEffect(cameraSelector, fps, resolution, displayRotation, stabilizationMode, cameraEnabled) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
             try {
                 cameraProvider.unbindAll()
+                if (!cameraEnabled) {
+                    // Video comes from RTMP: the decoder owns the pipeline's input Surface.
+                    cameraInstance = null
+                    return@addListener
+                }
 
                 val longSide = maxOf(resolution.width, resolution.height)
                 val shortSide = minOf(resolution.width, resolution.height)

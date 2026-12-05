@@ -15,6 +15,7 @@ import android.util.Log
 import android.view.Surface
 import com.reaream.app.data.model.WidgetSettings
 import com.reaream.app.streaming.WidgetRenderer
+import com.reaream.app.streaming.ingest.encoderOrientationForSource
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -28,6 +29,11 @@ import java.util.concurrent.atomic.AtomicReference
  * GPU-accelerated streaming pipeline:
  *   Camera (Preview SurfaceTexture OES) -> GL render -> MediaCodec Surface input
  *                                                -> Display SurfaceView
+ *
+ * In external source mode the same input Surface is fed by a video decoder
+ * (RTMP ingest) instead of CameraX: no rotation/mirroring is applied, frames are
+ * timestamped with the render time, and [renderHeldFrame] keeps the output running
+ * while the source is silent.
  *
  * All GL work runs on a dedicated HandlerThread.
  */
@@ -59,7 +65,12 @@ class GlStreamPipeline(
     private var encoderEglSurface: EGLSurface? = null
     @Volatile var encW: Int = 0
     @Volatile var encH: Int = 0
-    @Volatile private var baseTimestampNs: Long = -1L
+    private val encoderTimeline = EncoderTimeline(REBASE_GAP_NS)
+
+    // External (decoder) source state, GL thread only except the volatile flag
+    @Volatile private var externalSource: Boolean = false
+    private var externalFrameReceived = false
+    private var lastExternalTimestampNs: Long = Long.MIN_VALUE
 
     // Display output EGL surface
     private var displayEglSurface: EGLSurface? = null
@@ -142,6 +153,50 @@ class GlStreamPipeline(
         }
     }
 
+    /**
+     * Switches the input between CameraX and an external decoder. Output timestamps stay
+     * monotonic across the switch so a running encoder is not disturbed.
+     */
+    fun setExternalSourceMode(enabled: Boolean) {
+        if (released || initFailed) return
+        glHandler.post {
+            if (externalSource == enabled) return@post
+            externalSource = enabled
+            externalFrameReceived = false
+            lastExternalTimestampNs = Long.MIN_VALUE
+            encoderTimeline.requestRebase()
+            if (enabled) {
+                sourceWidth = 0
+                sourceHeight = 0
+            }
+            Log.i(TAG, "External source mode: $enabled")
+        }
+    }
+
+    val isExternalSourceMode: Boolean get() = externalSource
+
+    /** Returns the input Surface for a decoder producing [width]x[height] frames. */
+    fun prepareExternalSurface(width: Int, height: Int): Surface? = prepareCameraSurface(width, height)
+
+    /** Updates the source size used for aspect-fit (the decoder's cropped output size). */
+    fun updateSourceSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        sourceWidth = width
+        sourceHeight = height
+    }
+
+    /**
+     * External mode only: draws the last received picture (or black before the first one)
+     * again with a fresh timestamp. Also lets the encoder start before the camera connects.
+     */
+    fun renderHeldFrame() {
+        if (released || initFailed || !externalSource) return
+        glHandler.post {
+            if (released || renderPosted || !externalSource) return@post
+            renderFrame(updateTexture = false)
+        }
+    }
+
     fun setDisplayPreviewFpsCapWhileEncoding(fps: Int) {
         displayFrameIntervalWhileEncodingNs = if (fps <= 0) {
             0L
@@ -174,7 +229,7 @@ class GlStreamPipeline(
             encoderEglSurface = eglCore.createWindowSurface(surface)
             encW = width
             encH = height
-            baseTimestampNs = -1L
+            encoderTimeline.reset()
             Log.i(TAG, "Encoder surface attached: ${width}x${height}")
         }
     }
@@ -190,7 +245,7 @@ class GlStreamPipeline(
             }
             encW = 0
             encH = 0
-            baseTimestampNs = -1L
+            encoderTimeline.reset()
             uploadedOverlayVersion = -1
             onFirstFrameReady = null
             firstFrameCallbackFired = false
@@ -346,23 +401,31 @@ class GlStreamPipeline(
         }
     }
 
-    private fun renderFrame() {
+    private fun renderFrame(updateTexture: Boolean = true) {
         val st = surfaceTexture ?: return
         val hasEncoder = encoderEglSurface != null
         val hasDisplay = displayEglSurface != null
+        val external = externalSource
 
-        st.updateTexImage()
-        if (!hasEncoder && !hasDisplay) return
+        if (updateTexture) {
+            st.updateTexImage()
+            if (external) externalFrameReceived = true
+        }
 
+        // Fire before the no-surface check: the encoder must be able to start while no
+        // preview is attached (stream started before the screen shows, or in the background).
+        val rotation = if (external) 0 else cameraRotation
         if (!hasEncoder && !firstFrameCallbackFired) {
             val callback = onFirstFrameReady
             if (callback != null) {
                 firstFrameCallbackFired = true
-                callback(cameraRotation)
+                callback(if (external) encoderOrientationForSource(sourceWidth, sourceHeight) else rotation)
             }
         }
+        if (!hasEncoder && !hasDisplay) return
 
         st.getTransformMatrix(texMatrix)
+        val drawSource = !external || externalFrameReceived
 
         val overlay: Bitmap? = if (hasEncoder && encW > 0 && encH > 0) {
             widgetRenderer.renderOverlayBitmap(encW, encH, widgetSettingsRef.get())
@@ -370,7 +433,7 @@ class GlStreamPipeline(
             null
         }
         val overlayVersion = widgetRenderer.overlayVersion
-        val frameTimestampNs = st.timestamp
+        val frameTimestampNs = if (external) nextExternalTimestampNs() else st.timestamp
 
         if (hasEncoder && encW > 0 && encH > 0) {
             if (overlay == null) {
@@ -378,15 +441,13 @@ class GlStreamPipeline(
             }
             val encoderSurface = encoderEglSurface ?: return
             eglCore.makeCurrent(encoderSurface)
-            drawScene(texMatrix, overlay, overlayVersion, encW, encH, cameraRotation, mirror = false)
-            if (baseTimestampNs < 0) {
-                baseTimestampNs = frameTimestampNs
-            }
+            drawScene(texMatrix, overlay, overlayVersion, encW, encH, rotation, mirror = false, drawSource)
+            val presentationNs = encoderTimeline.presentationTimeNs(frameTimestampNs)
             val eglDisplay = eglCore.eglDisplay ?: return
             EGLExt.eglPresentationTimeANDROID(
                 eglDisplay,
                 encoderSurface,
-                (frameTimestampNs - baseTimestampNs).coerceAtLeast(0L),
+                presentationNs,
             )
             if (eglCore.swapBuffers(encoderSurface)) {
                 framesRendered.incrementAndGet()
@@ -405,7 +466,16 @@ class GlStreamPipeline(
         if (shouldRenderDisplay) {
             val displaySurface = displayEglSurface ?: return
             eglCore.makeCurrent(displaySurface)
-            drawScene(texMatrix, null, overlayVersion, dispW, dispH, cameraRotation, mirror = mirrorPreview)
+            drawScene(
+                texMatrix,
+                null,
+                overlayVersion,
+                dispW,
+                dispH,
+                rotation,
+                mirror = mirrorPreview && !external,
+                drawSource = drawSource,
+            )
             if (!eglCore.swapBuffers(displaySurface)) {
                 framesDropped.incrementAndGet()
             } else {
@@ -427,6 +497,7 @@ class GlStreamPipeline(
         viewHeight: Int,
         rotationDegrees: Int,
         mirror: Boolean,
+        drawSource: Boolean = true,
     ) {
         buildMvpMatrix(mvpMatrix, viewWidth, viewHeight, rotationDegrees, mirror)
         updateCameraTexCoords(cameraTexBuf, rotationDegrees, mirror)
@@ -435,20 +506,7 @@ class GlStreamPipeline(
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        GLES20.glUseProgram(cameraProgram)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
-        GLES20.glUniform1i(camSamplerLoc, 0)
-        GLES20.glUniformMatrix4fv(camTexMatLoc, 1, false, texTransform, 0)
-        GLES20.glUniformMatrix4fv(camMvpLoc, 1, false, mvpMatrix, 0)
-
-        positionBuf.position(0)
-        GLES20.glVertexAttribPointer(camPosAttr, 2, GLES20.GL_FLOAT, false, 0, positionBuf)
-        GLES20.glEnableVertexAttribArray(camPosAttr)
-        cameraTexBuf.position(0)
-        GLES20.glVertexAttribPointer(camTexAttr, 2, GLES20.GL_FLOAT, false, 0, cameraTexBuf)
-        GLES20.glEnableVertexAttribArray(camTexAttr)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        if (drawSource) drawSourceQuad(texTransform)
 
         if (overlay != null) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
@@ -473,6 +531,34 @@ class GlStreamPipeline(
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GLES20.glDisable(GLES20.GL_BLEND)
         }
+    }
+
+    private fun drawSourceQuad(texTransform: FloatArray) {
+        GLES20.glUseProgram(cameraProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+        GLES20.glUniform1i(camSamplerLoc, 0)
+        GLES20.glUniformMatrix4fv(camTexMatLoc, 1, false, texTransform, 0)
+        GLES20.glUniformMatrix4fv(camMvpLoc, 1, false, mvpMatrix, 0)
+
+        positionBuf.position(0)
+        GLES20.glVertexAttribPointer(camPosAttr, 2, GLES20.GL_FLOAT, false, 0, positionBuf)
+        GLES20.glEnableVertexAttribArray(camPosAttr)
+        cameraTexBuf.position(0)
+        GLES20.glVertexAttribPointer(camTexAttr, 2, GLES20.GL_FLOAT, false, 0, cameraTexBuf)
+        GLES20.glEnableVertexAttribArray(camTexAttr)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun nextExternalTimestampNs(): Long {
+        val now = System.nanoTime()
+        val timestamp = if (lastExternalTimestampNs != Long.MIN_VALUE && now <= lastExternalTimestampNs) {
+            lastExternalTimestampNs + 1
+        } else {
+            now
+        }
+        lastExternalTimestampNs = timestamp
+        return timestamp
     }
 
     private fun buildMvpMatrix(
@@ -576,6 +662,7 @@ class GlStreamPipeline(
         private const val TAG = "GlStreamPipeline"
         private const val DISPLAY_FPS_WHILE_ENCODING = 30
         private const val NANOS_PER_SECOND = 1_000_000_000L
+        private const val REBASE_GAP_NS = 33_000_000L
         internal const val DEFAULT_DISPLAY_FRAME_INTERVAL_WHILE_ENCODING_NS =
             NANOS_PER_SECOND / DISPLAY_FPS_WHILE_ENCODING
 

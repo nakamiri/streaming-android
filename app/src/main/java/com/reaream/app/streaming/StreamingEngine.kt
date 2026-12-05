@@ -63,7 +63,19 @@ class StreamingEngine {
     private var videoOutputJob: Job? = null
     private var statsJob: Job? = null
     private var reconnectJob: Job? = null
-    private val pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES)
+    private var pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES)
+
+    /**
+     * Channels of the PCM passed to [onAudioData] and of the outgoing AAC (1 or 2).
+     * Read when a stream starts; set it to match AudioCapture.outputChannels first.
+     */
+    @Volatile
+    var audioChannelCount: Int = 1
+        set(value) {
+            require(value == 1 || value == 2) { "Unsupported channel count $value" }
+            field = value
+        }
+    private var sessionAudioChannels = 1
     private var latestVideoCodecConfig: ByteArray? = null
 
     private var startTimeNanos: Long = 0L
@@ -98,6 +110,8 @@ class StreamingEngine {
         val outputAudioLevel: Float = 0f,
         val reconnectAttempt: Int = 0,
         val reconnectMaxAttempts: Int = 0,
+        /** "HW" or "SW": whether the video encoder runs on the media hardware. */
+        val videoEncoderLabel: String? = null,
     )
 
     enum class ConnectionQuality { UNKNOWN, GOOD, FAIR, POOR }
@@ -112,6 +126,8 @@ class StreamingEngine {
 
         val session = sessionVersion.incrementAndGet()
         currentConfig = config
+        sessionAudioChannels = audioChannelCount
+        pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES * sessionAudioChannels)
         configuredBitrateKbps = config.videoBitrate
         currentAdaptiveBitrateKbps = 0
         thermalMitigationEnabled = false
@@ -327,10 +343,18 @@ class StreamingEngine {
         }
 
         try {
-            val encoder = MediaCodec.createEncoderByType(videoMime)
-            encoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val encSurface = encoder.createInputSurface()
-            encoder.start()
+            val (created, selected) = HardwareCodecs.create(videoMime, encoder = true, encW, encH) { codec ->
+                codec.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                val surface = codec.createInputSurface()
+                try {
+                    codec.start()
+                } catch (e: Exception) {
+                    surface.release()
+                    throw e
+                }
+                codec to surface
+            }
+            val (encoder, encSurface) = created
 
             if (!isSessionActive(session)) {
                 try {
@@ -352,9 +376,13 @@ class StreamingEngine {
             videoEncoderSurface = encSurface
             glPipeline.attachEncoderSurfaceSync(encSurface, encW, encH)
             connection?.updateVideoParameters(encW, encH, config.videoCodec)
-            _state.value = _state.value.copy(videoWidth = encW, videoHeight = encH)
+            _state.value = _state.value.copy(videoWidth = encW, videoHeight = encH, videoEncoderLabel = selected.label)
 
-            Log.i(TAG, "Video encoder started (Surface input): ${encW}x${encH}, ${config.videoBitrate}kbps")
+            Log.i(
+                TAG,
+                "Video encoder started (Surface input): ${encW}x${encH}, ${config.videoBitrate}kbps " +
+                    "(${selected.name}, ${selected.label})",
+            )
 
             if (_state.value.isStreaming) {
                 ensureVideoOutputLoop(session)
@@ -501,7 +529,7 @@ class StreamingEngine {
     }
 
     private fun setupAudioEncoder(config: StreamConfig) {
-        val audioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 1).apply {
+        val audioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, sessionAudioChannels).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, config.audioBitrate * 1000)
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
         }
@@ -534,6 +562,7 @@ class StreamingEngine {
                 videoWidth = config.resolution.width,
                 videoHeight = config.resolution.height,
                 sampleRate = 44100,
+                stereo = sessionAudioChannels == 2,
             )
             StreamProtocol.SRT -> SrtConnection(url, config.srtLatency)
             StreamProtocol.RIST -> throw UnsupportedOperationException("RIST 配信はまだ実装されていません。")

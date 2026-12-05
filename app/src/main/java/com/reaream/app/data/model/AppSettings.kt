@@ -29,7 +29,15 @@ data class CameraSettings(
     },
     val autoFocus: Boolean = true,
     val zoomLevel: Float = 1f,
+    val videoSource: VideoSourceMode = VideoSourceMode.CAMERA,
+    val rtmpReceivePort: Int = 1935,
 )
+
+@Serializable
+enum class VideoSourceMode(val displayName: String) {
+    CAMERA("Camera"),
+    RTMP_RECEIVE("RTMP Receive"),
+}
 
 @Serializable
 enum class VideoStabilizationMode(val displayName: String) {
@@ -50,6 +58,7 @@ data class AudioSettings(
 enum class AudioInputMode(val displayName: String) {
     MICROPHONE("Microphone"),
     TEST_TONE("Test Tone"),
+    RTMP_RECEIVE("RTMP"),
 }
 
 @Serializable

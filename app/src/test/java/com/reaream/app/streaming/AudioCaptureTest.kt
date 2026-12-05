@@ -68,4 +68,32 @@ class AudioCaptureTest {
 
         assertTrue(level > 0f)
     }
+
+    @Test
+    fun `monoToStereoPcm16 copies each sample to both channels`() {
+        val mono = byteArrayOf(0x10, 0x01, 0xF0.toByte(), 0xFF.toByte(), 0x7F)
+
+        val stereo = monoToStereoPcm16(mono, mono.size)
+
+        assertArrayEquals(
+            byteArrayOf(0x10, 0x01, 0x10, 0x01, 0xF0.toByte(), 0xFF.toByte(), 0xF0.toByte(), 0xFF.toByte()),
+            stereo,
+        )
+    }
+
+    @Test
+    fun `stereoToMonoPcm16 averages left and right`() {
+        // (1000, 3000), (-2000, -4000), then a partial frame that is dropped
+        val stereo = byteArrayOf(
+            0xE8.toByte(), 0x03, 0xB8.toByte(), 0x0B,
+            0x30, 0xF8.toByte(), 0x60, 0xF0.toByte(),
+            0x01, 0x02,
+        )
+
+        val mono = stereoToMonoPcm16(stereo, stereo.size)
+
+        assertEquals(4, mono.size)
+        assertEquals(2000, ((mono[1].toInt() shl 8) or (mono[0].toInt() and 0xFF)).toShort().toInt())
+        assertEquals(-3000, ((mono[3].toInt() shl 8) or (mono[2].toInt() and 0xFF)).toShort().toInt())
+    }
 }
