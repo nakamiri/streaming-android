@@ -95,8 +95,10 @@ class PcmResampler(
 
 /**
  * Maps stream presentation timestamps to local render times so frames that arrive
- * in bursts over Wi-Fi are released at a steady pace. Falls back to "render now"
- * and re-anchors when the stream jumps (publisher restart, timestamp wrap, stalls).
+ * in bursts over Wi-Fi are released at a steady pace. Frames that come out late are
+ * rendered at once, so the backlog after a stall is caught up instead of delaying the
+ * stream. Re-anchors when the stream's timeline moves (publisher restart, timestamp
+ * wrap, timestamps that stood still during a stall).
  */
 class PlayoutClock(
     private val latencyNs: Long = 80_000_000L,
@@ -105,16 +107,34 @@ class PlayoutClock(
     private var basePtsUs = Long.MIN_VALUE
     private var baseRenderNs = 0L
 
+    /** Smallest lateness since frames started coming out more than the threshold late, and when it was seen. */
+    private var leastLateNs = Long.MAX_VALUE
+    private var leastLateAtNs = 0L
+
     fun reset() {
         basePtsUs = Long.MIN_VALUE
+        leastLateNs = Long.MAX_VALUE
     }
 
     fun renderTimeNs(ptsUs: Long, nowNs: Long): Long {
         if (basePtsUs == Long.MIN_VALUE) anchor(ptsUs, nowNs)
-        var target = baseRenderNs + (ptsUs - basePtsUs) * 1_000L
-        if (target < nowNs - resyncThresholdNs || target > nowNs + latencyNs + resyncThresholdNs) {
+        val target = baseRenderNs + (ptsUs - basePtsUs) * 1_000L
+        val lateNs = nowNs - target
+        if (lateNs > resyncThresholdNs) {
+            if (lateNs < leastLateNs) {
+                leastLateNs = lateNs
+                leastLateAtNs = nowNs
+                return nowNs
+            }
+            // Lateness that has stopped shrinking is not a backlog being caught up: the timeline moved.
+            if (nowNs - leastLateAtNs < resyncThresholdNs) return nowNs
             anchor(ptsUs, nowNs)
-            target = baseRenderNs
+            return baseRenderNs
+        }
+        leastLateNs = Long.MAX_VALUE
+        if (target > nowNs + latencyNs + resyncThresholdNs) {
+            anchor(ptsUs, nowNs)
+            return baseRenderNs
         }
         return maxOf(target, nowNs)
     }
@@ -122,6 +142,7 @@ class PlayoutClock(
     private fun anchor(ptsUs: Long, nowNs: Long) {
         basePtsUs = ptsUs
         baseRenderNs = nowNs + latencyNs
+        leastLateNs = Long.MAX_VALUE
     }
 }
 
