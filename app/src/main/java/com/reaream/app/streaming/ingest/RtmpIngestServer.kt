@@ -15,11 +15,8 @@ interface RtmpIngestServerHandle {
 /**
  * Listens for RTMP publishers on [port] and forwards the events of one [RtmpServerSession] at a time.
  *
- * A connection takes over when it reaches `publish`, not when it connects, so a source that reconnects
- * after a Wi-Fi drop replaces its old socket at once while a connection that never publishes disturbs nothing.
- * Only the session that published last is reported; connections before `publish` and replaced ones are silent.
- * At most [MAX_WAITING_SESSIONS] connections wait for `publish`; one more closes the oldest of them,
- * and one that sends nothing for [PRE_PUBLISH_TIMEOUT_MS] is closed.
+ * A connection replaces the current publisher when it reaches `publish`, so a source that reconnects after a
+ * Wi-Fi drop takes over at once. Until then it is silent, limited in number and closed when it stays idle.
  */
 class RtmpIngestServer internal constructor(
     private val port: Int,
@@ -112,7 +109,7 @@ class RtmpIngestServer internal constructor(
                     closeQuietly(socket)
                     return
                 }
-                // Dropping the oldest, not the newcomer, keeps a reconnecting source from queueing behind idle sockets.
+                // Closing the oldest lets a reconnecting source in when idle sockets fill the queue.
                 if (waitingSockets.size >= MAX_WAITING_SESSIONS) {
                     closeQuietly(waitingSockets.remove(waitingSockets.keys.first()))
                 }
