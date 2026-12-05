@@ -1,6 +1,7 @@
 package com.reaream.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
@@ -17,6 +18,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.security.MessageDigest
 import java.security.SecureRandom
+
+/** Opens a store; if that fails, clears it with [reset] and opens it again. */
+internal fun <T> openOrReset(open: () -> T, reset: () -> Unit): T =
+    try {
+        open()
+    } catch (_: Exception) {
+        reset()
+        open()
+    }
 
 class YouTubeAuthManager(private val context: Context) {
 
@@ -40,16 +50,21 @@ class YouTubeAuthManager(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = OkHttpClient()
 
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
-
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        PREFS_NAME,
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    // A store whose keystore key is gone (data restored after a reinstall or on another device) means signed out.
+    private val prefs: SharedPreferences = openOrReset(
+        open = {
+            EncryptedSharedPreferences.create(
+                context,
+                PREFS_NAME,
+                MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        },
+        reset = {
+            Log.w(TAG, "Token store is unreadable, signing out")
+            context.deleteSharedPreferences(PREFS_NAME)
+        },
     )
 
     fun isConfigured(): Boolean = clientId.isNotBlank()
