@@ -89,6 +89,7 @@ fun StreamWizardScreen(
     var platform by remember { mutableStateOf<Platform?>(null) }
     var url by remember { mutableStateOf("") }
     var streamKey by remember { mutableStateOf("") }
+    var customProtocol by remember { mutableStateOf(StreamProtocol.RTMP) }
     var quality by remember { mutableStateOf(QualityPreset.STANDARD) }
 
     // YouTube OAuth state
@@ -253,7 +254,7 @@ fun StreamWizardScreen(
                                     name = if (p == Platform.CUSTOM) "Custom" else p.displayName,
                                     url = url,
                                     streamKey = streamKey,
-                                    protocol = p.protocol,
+                                    protocol = if (p == Platform.CUSTOM) customProtocol else p.protocol,
                                     videoBitrate = quality.videoBitrate,
                                     audioBitrate = p.defaultAudioBitrate,
                                     resolution = quality.resolution,
@@ -351,6 +352,8 @@ fun StreamWizardScreen(
                         } else {
                             ConnectionStep(
                                 platform = platform,
+                                protocol = customProtocol,
+                                onProtocolChange = { customProtocol = it },
                                 url = url,
                                 streamKey = streamKey,
                                 onUrlChange = { url = it },
@@ -556,6 +559,8 @@ private fun PlatformStep(
 @Composable
 private fun ConnectionStep(
     platform: Platform?,
+    protocol: StreamProtocol,
+    onProtocolChange: (StreamProtocol) -> Unit,
     url: String,
     streamKey: String,
     onUrlChange: (String) -> Unit,
@@ -582,10 +587,34 @@ private fun ConnectionStep(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        if (platform == Platform.CUSTOM) {
+            // Same choices as the Protocol selector of StreamEditScreen.
+            Text("Protocol", style = MaterialTheme.typography.labelLarge)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                StreamProtocol.entries.forEachIndexed { index, proto ->
+                    SegmentedButton(
+                        selected = protocol == proto,
+                        onClick = { onProtocolChange(proto) },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = StreamProtocol.entries.size,
+                        ),
+                    ) {
+                        Text(proto.displayName)
+                    }
+                }
+            }
+        }
+
         OutlinedTextField(
             value = url,
             onValueChange = onUrlChange,
             label = { Text("Server URL") },
+            placeholder = if (platform == Platform.CUSTOM) {
+                { Text("${protocol.name.lowercase()}://") }
+            } else {
+                null
+            },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
