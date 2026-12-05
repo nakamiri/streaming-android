@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reaream.app.data.LocationAccess
 import com.reaream.app.data.model.ClockWidgetConfig
 import com.reaream.app.data.model.LocationWidgetConfig
 import com.reaream.app.data.model.WidgetSettings
@@ -50,7 +51,7 @@ fun WidgetOverlay(
     modifier: Modifier = Modifier,
     speedKmh: Float = 0f,
     mapBitmap: android.graphics.Bitmap? = null,
-    locationPermissionDenied: Boolean = false,
+    locationAccess: LocationAccess = LocationAccess.PRECISE,
     isEditMode: Boolean = false,
     landscapeLayout: Boolean = false,
     onUpdateWidgets: ((WidgetSettings) -> Unit)? = null,
@@ -195,33 +196,47 @@ fun WidgetOverlay(
             }
         }
 
-        // Permission warning with tap to request
-        val needsLocation = widgetSettings.locationWidget.enabled || widgetSettings.speedWidget.enabled || widgetSettings.mapWidget.enabled
-        if (needsLocation && locationPermissionDenied && !isEditMode) {
+        val banner = if (isEditMode) null else locationBanner(locationAccess, widgetSettings)
+        if (banner != null) {
             LocationPermissionBanner(
-                onPermissionGranted = { onRecheckPermission?.invoke() },
+                banner = banner,
+                onPermissionResult = { onRecheckPermission?.invoke() },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
     }
 }
 
+internal enum class LocationBanner(val text: String) {
+    PERMISSION_NEEDED("⚠ タップして位置情報の権限を許可"),
+    SPEED_NEEDS_PRECISE("⚠ 位置情報が「おおよそ」のため速度を測れません。タップして「正確」を許可"),
+}
+
+/** The warning to show for the granted location access, or null when the enabled widgets work with it. */
+internal fun locationBanner(access: LocationAccess, widgets: WidgetSettings): LocationBanner? {
+    val usesLocation = widgets.locationWidget.enabled || widgets.speedWidget.enabled || widgets.mapWidget.enabled
+    return when {
+        !usesLocation -> null
+        access == LocationAccess.DENIED -> LocationBanner.PERMISSION_NEEDED
+        // Approximate fixes are kilometres off and rare; they place the map but cannot measure speed.
+        access == LocationAccess.APPROXIMATE && widgets.speedWidget.enabled -> LocationBanner.SPEED_NEEDS_PRECISE
+        else -> null
+    }
+}
+
 @OptIn(ExperimentalPermissionsApi::class)
 @Composable
 private fun LocationPermissionBanner(
-    onPermissionGranted: () -> Unit,
+    banner: LocationBanner,
+    onPermissionResult: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val permissionsState = rememberMultiplePermissionsState(
         listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-    ) { results ->
-        if (results.values.any { it }) {
-            onPermissionGranted()
-        }
-    }
+    ) { onPermissionResult() }
 
     Text(
-        text = "⚠ タップして位置情報の権限を許可",
+        text = banner.text,
         color = Color(0xFFFFC107),
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,

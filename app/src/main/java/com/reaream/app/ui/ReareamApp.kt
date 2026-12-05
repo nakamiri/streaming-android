@@ -22,7 +22,7 @@ fun ReareamApp(
     val currentLocation by viewModel.locationProvider.location.collectAsStateWithLifecycle()
     val currentAddress by viewModel.locationProvider.address.collectAsStateWithLifecycle()
     val speedKmh by viewModel.locationProvider.speedKmh.collectAsStateWithLifecycle()
-    val locationPermissionDenied by viewModel.locationProvider.permissionDenied.collectAsStateWithLifecycle()
+    val locationAccess by viewModel.locationProvider.access.collectAsStateWithLifecycle()
     val mapBitmap by viewModel.mapTileProvider.mapBitmap.collectAsStateWithLifecycle()
     val youtubeSetupError by viewModel.youtubeSetupError.collectAsStateWithLifecycle()
     val youtubeLiveUrl by viewModel.youtubeLiveUrl.collectAsStateWithLifecycle()
@@ -64,7 +64,7 @@ fun ReareamApp(
                 currentLocation = currentLocation,
                 currentAddress = currentAddress,
                 speedKmh = speedKmh,
-                locationPermissionDenied = locationPermissionDenied,
+                locationAccess = locationAccess,
                 mapBitmap = mapBitmap,
                 onUpdateWidgets = viewModel::updateWidgetSettings,
                 onPreviewWidgets = viewModel::previewWidgetSettings,
