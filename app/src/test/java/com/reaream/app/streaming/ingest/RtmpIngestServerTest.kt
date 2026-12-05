@@ -314,6 +314,22 @@ class RtmpIngestServerTest {
     }
 
     @Test
+    fun `oldest waiting connection is closed when a fifth one arrives`() {
+        startServer()
+        val camera = publish()
+        waitUntil("publish") { events() == listOf("start:live/stream") }
+
+        val waiting = List(4) { handshake() }
+        val fifth = handshake()
+
+        assertClosedByServer(waiting[0])
+        (waiting.drop(1) + fifth).forEach { assertStillOpen(it) }
+        camera.sendVideo(0)
+        waitUntil("video from the live publisher") { listener.videoPackets.size == 1 }
+        assertEquals(listOf("listening", "connected"), callbacks.events.toList())
+    }
+
+    @Test
     fun `stop closes connections that have not published`() {
         val server = startServer()
         val waiting = List(2) { handshake() }

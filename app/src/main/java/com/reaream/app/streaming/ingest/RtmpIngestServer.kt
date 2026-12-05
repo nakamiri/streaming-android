@@ -18,6 +18,7 @@ interface RtmpIngestServerHandle {
  * A connection takes over when it reaches `publish`, not when it connects, so a source that reconnects
  * after a Wi-Fi drop replaces its old socket at once while a connection that never publishes disturbs nothing.
  * Only the session that published last is reported; connections before `publish` and replaced ones are silent.
+ * At most [MAX_WAITING_SESSIONS] connections wait for `publish`; one more closes the oldest of them.
  */
 class RtmpIngestServer internal constructor(
     private val port: Int,
@@ -109,6 +110,10 @@ class RtmpIngestServer internal constructor(
                     closeQuietly(socket)
                     return
                 }
+                // Dropping the oldest, not the newcomer, keeps a reconnecting source from queueing behind idle sockets.
+                if (waitingSockets.size >= MAX_WAITING_SESSIONS) {
+                    closeQuietly(waitingSockets.remove(waitingSockets.keys.first()))
+                }
                 nextSessionId.incrementAndGet().also { waitingSockets[it] = socket }
             }
             Thread({ runSession(socket, sessionId) }, "RtmpIngestSession-$sessionId").start()
@@ -143,7 +148,7 @@ class RtmpIngestServer internal constructor(
 
     /** Makes a waiting session the active one and closes the session it replaces. */
     private fun promote(sessionId: Int, socket: Socket): Boolean = synchronized(sessionLock) {
-        // A session closed by stop() can still find a publish in its read buffer.
+        // A session closed by stop() or dropped from the queue can still find a publish in its read buffer.
         if (waitingSockets.remove(sessionId) == null) return false
         activeSessionId = sessionId
         closeQuietly(activeSocket)
@@ -201,6 +206,7 @@ class RtmpIngestServer internal constructor(
 
     companion object {
         private const val NO_SESSION = 0
+        private const val MAX_WAITING_SESSIONS = 4
         private const val READ_TIMEOUT_MS = 10_000
         private const val RECEIVE_BUFFER_BYTES = 1024 * 1024
     }
