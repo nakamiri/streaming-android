@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.reaream.app.data.LocationAccess
 import com.reaream.app.data.model.ClockWidgetConfig
 import com.reaream.app.data.model.LocationWidgetConfig
@@ -60,11 +62,16 @@ fun WidgetOverlay(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     // Use updatedState so lambdas always see latest widgetSettings
     val currentWidgets by rememberUpdatedState(widgetSettings)
+    // Edit controls of neighbouring widgets overlap, so only the widget touched last shows them.
+    var selectedWidget by remember { mutableStateOf<EditableWidget?>(null) }
+    LaunchedEffect(isEditMode) { if (!isEditMode) selectedWidget = null }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .onSizeChanged { containerSize = it },
+            .onSizeChanged { containerSize = it }
+            // A tap outside every widget hides the controls, which can cover a neighbouring widget.
+            .then(if (isEditMode) Modifier.pointerInput(Unit) { detectTapGestures { selectedWidget = null } } else Modifier),
     ) {
         if (containerSize.width == 0 || containerSize.height == 0) return@Box
 
@@ -75,6 +82,8 @@ fun WidgetOverlay(
                 fontSize = widgetSettings.mapWidget.sizeDp,
                 containerSize = containerSize,
                 isEditMode = isEditMode,
+                selected = selectedWidget == EditableWidget.MAP,
+                onSelect = { selectedWidget = EditableWidget.MAP },
                 minSize = 60,
                 maxSize = 400,
                 sizeStep = 10,
@@ -129,6 +138,8 @@ fun WidgetOverlay(
                 fontSize = widgetSettings.clockWidget.fontSize,
                 containerSize = containerSize,
                 isEditMode = isEditMode,
+                selected = selectedWidget == EditableWidget.CLOCK,
+                onSelect = { selectedWidget = EditableWidget.CLOCK },
                 onPositionChange = { newX, newY ->
                     val w = currentWidgets
                     onUpdateWidgets?.invoke(w.copy(clockWidget = w.clockWidget.withPosition(landscapeLayout, newX, newY)))
@@ -158,6 +169,8 @@ fun WidgetOverlay(
                     fontSize = widgetSettings.locationWidget.fontSize,
                     containerSize = containerSize,
                     isEditMode = isEditMode,
+                    selected = selectedWidget == EditableWidget.LOCATION,
+                    onSelect = { selectedWidget = EditableWidget.LOCATION },
                     onPositionChange = { newX, newY ->
                         val w = currentWidgets
                         onUpdateWidgets?.invoke(w.copy(locationWidget = w.locationWidget.withPosition(landscapeLayout, newX, newY)))
@@ -183,6 +196,8 @@ fun WidgetOverlay(
                 fontSize = speedConfig.fontSize,
                 containerSize = containerSize,
                 isEditMode = isEditMode,
+                selected = selectedWidget == EditableWidget.SPEED,
+                onSelect = { selectedWidget = EditableWidget.SPEED },
                 onPositionChange = { newX, newY ->
                     val w = currentWidgets
                     onUpdateWidgets?.invoke(w.copy(speedWidget = w.speedWidget.withPosition(landscapeLayout, newX, newY)))
@@ -248,6 +263,8 @@ private fun LocationPermissionBanner(
     )
 }
 
+private enum class EditableWidget { MAP, CLOCK, LOCATION, SPEED }
+
 @Composable
 private fun DraggableWidget(
     x: Float,
@@ -255,6 +272,8 @@ private fun DraggableWidget(
     fontSize: Int,
     containerSize: IntSize,
     isEditMode: Boolean,
+    selected: Boolean,
+    onSelect: () -> Unit,
     onPositionChange: (Float, Float) -> Unit,
     onFontSizeChange: (Int) -> Unit,
     minSize: Int = 8,
@@ -267,6 +286,8 @@ private fun DraggableWidget(
     var offsetX by remember { mutableFloatStateOf(x * containerSize.width) }
     var offsetY by remember { mutableFloatStateOf(y * containerSize.height) }
     var isDragging by remember { mutableStateOf(false) }
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val showControls = isEditMode && selected
 
     // Sync from external state changes (e.g. reset), but not during drag
     LaunchedEffect(x, y, containerSize) {
@@ -282,15 +303,21 @@ private fun DraggableWidget(
 
     Box(
         modifier = Modifier
+            // On top, so the controls win over a neighbour's outline they reach into.
+            .zIndex(if (showControls) 1f else 0f)
             .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
             .onSizeChanged { widgetSize = it }
             .then(
                 if (isEditMode) {
                     Modifier
-                        .border(1.dp, Color(0xFFFFC107), RoundedCornerShape(6.dp))
+                        .border(if (selected) 2.dp else 1.dp, Color(0xFFFFC107), RoundedCornerShape(6.dp))
+                        .pointerInput(Unit) { detectTapGestures { currentOnSelect() } }
                         .pointerInput(Unit) {
                             detectDragGestures(
-                                onDragStart = { isDragging = true },
+                                onDragStart = {
+                                    isDragging = true
+                                    currentOnSelect()
+                                },
                                 onDragEnd = { isDragging = false },
                                 onDragCancel = { isDragging = false },
                             ) { change, dragAmount ->
@@ -309,11 +336,11 @@ private fun DraggableWidget(
             ),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (isEditMode) {
+            if (showControls) {
                 extraEditContent?.invoke()
             }
             content()
-            if (isEditMode) {
+            if (showControls) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(top = 2.dp),
