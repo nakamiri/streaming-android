@@ -8,7 +8,12 @@ import android.content.Intent
 import android.content.res.Resources
 import android.os.Looper
 import com.reaream.app.data.model.AppSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -23,6 +28,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -143,6 +151,42 @@ class StreamingServiceTest {
 
         assertNull(postedNotification())
         assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+
+    @Test
+    fun `start goes to the foreground without waiting for settings`() {
+        val release = CountDownLatch(1)
+        val read = CountDownLatch(1)
+        val waitedOut = AtomicBoolean(false)
+        service.settingsSource = {
+            flow {
+                waitedOut.set(!release.await(2, TimeUnit.SECONDS))
+                read.countDown()
+                emit(AppSettings())
+            }.flowOn(Dispatchers.IO)
+        }
+
+        service.onStartCommand(Intent(service, StreamingService::class.java).setAction(StreamingService.ACTION_START), 0, 1)
+        val inForeground = shadowOf(service).lastForegroundNotification != null
+        release.countDown()
+
+        assertTrue(read.await(5, TimeUnit.SECONDS))
+        assertTrue(inForeground)
+        assertFalse(waitedOut.get())
+    }
+
+    @Test
+    fun `notification names the audio source once settings are read`() {
+        val lateSettings = MutableSharedFlow<AppSettings>()
+        service.settingsSource = { lateSettings }
+        send(StreamingService.ACTION_START)
+        val before = postedNotification()?.text()
+
+        runBlocking { lateSettings.emit(AppSettings()) }
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertNull(before)
+        assertEquals("string string", postedNotification()?.text())
     }
 
     private companion object {

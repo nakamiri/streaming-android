@@ -21,9 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 class StreamingService : Service() {
 
@@ -34,7 +32,7 @@ class StreamingService : Service() {
     private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
     private var inForeground = false
     private var settingsJob: Job? = null
-    private var latestSettings = AppSettings()
+    private var latestSettings: AppSettings? = null
     private var statusText: String = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -64,7 +62,7 @@ class StreamingService : Service() {
     }
 
     private fun startForegroundWithNotification() {
-        latestSettings = runBlocking { settings.first() }
+        // Built from what is already in memory: reading settings here would block the main thread.
         val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -111,21 +109,25 @@ class StreamingService : Service() {
     }
 
     private fun buildNotification(): android.app.Notification {
-        val sourceLabel = when (latestSettings.audio.inputMode) {
-            AudioInputMode.MICROPHONE -> getString(R.string.stream_notification_source_mic)
-            AudioInputMode.TEST_TONE -> getString(R.string.stream_notification_source_tone)
-            AudioInputMode.RTMP_RECEIVE -> getString(R.string.stream_notification_source_rtmp)
-        }
-        val fallbackText = getString(R.string.stream_notification_text, sourceLabel)
+        val text = statusText.ifBlank { latestSettings?.let(::sourceText) }
 
         return NotificationCompat.Builder(this, ReareamApplication.STREAMING_CHANNEL_ID)
             .setContentTitle(getString(R.string.stream_notification_title))
-            .setContentText(statusText.ifBlank { fallbackText })
+            .setContentText(text)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(createContentIntent())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
+    }
+
+    private fun sourceText(settings: AppSettings): String {
+        val sourceLabel = when (settings.audio.inputMode) {
+            AudioInputMode.MICROPHONE -> getString(R.string.stream_notification_source_mic)
+            AudioInputMode.TEST_TONE -> getString(R.string.stream_notification_source_tone)
+            AudioInputMode.RTMP_RECEIVE -> getString(R.string.stream_notification_source_rtmp)
+        }
+        return getString(R.string.stream_notification_text, sourceLabel)
     }
 
     companion object {
