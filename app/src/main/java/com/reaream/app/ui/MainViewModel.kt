@@ -324,6 +324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         startStreamingService(context)
         streamingResourcesActive = true
+        lastNotificationText = null
 
         // Connect chat
         val chatSettings = settings.value.chat
@@ -554,6 +555,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyIngestSettings(s: AppSettings) {
         val videoFromRtmp = s.camera.videoSource == VideoSourceMode.RTMP_RECEIVE
         val audioFromRtmp = s.audio.inputMode == AudioInputMode.RTMP_RECEIVE
+        if (videoFromRtmp) {
+            // The stream screen keeps the camera bound while live; the decoder needs the same input Surface.
+            val provider = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(getApplication<Application>())
+            provider.addListener(
+                { try { provider.get().unbindAll() } catch (_: Exception) {} },
+                androidx.core.content.ContextCompat.getMainExecutor(getApplication()),
+            )
+        }
         streamingEngine.glPipeline.setExternalSourceMode(videoFromRtmp)
         val port = s.camera.rtmpReceivePort
         viewModelScope.launch(ingestDispatcher) {
@@ -645,12 +654,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var lastNotificationText: String? = null
+
     private fun updateStreamingNotification(state: StreamingEngine.StreamState) {
         if (!streamingResourcesActive && !state.isStreaming && !state.isConnecting) return
+        // Stream state changes many times a second (audio levels); the system drops notification updates past 5/s.
+        val text = buildNotificationStatusText(state, settings.value)
+        if (text == lastNotificationText) return
+        lastNotificationText = text
         val context = getApplication<Application>()
         val intent = Intent(context, StreamingService::class.java).apply {
             action = StreamingService.ACTION_UPDATE_INFO
-            putExtra(StreamingService.EXTRA_STATUS_TEXT, buildNotificationStatusText(state, settings.value))
+            putExtra(StreamingService.EXTRA_STATUS_TEXT, text)
         }
         context.startService(intent)
     }
