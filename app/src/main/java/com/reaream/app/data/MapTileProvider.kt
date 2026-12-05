@@ -7,7 +7,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.net.URL
 import kotlin.math.*
 
 /**
@@ -17,6 +16,7 @@ import kotlin.math.*
 class MapTileProvider {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val tileFetcher = HttpTileFetcher()
 
     private val _mapBitmap = MutableStateFlow<Bitmap?>(null)
     val mapBitmap: StateFlow<Bitmap?> = _mapBitmap.asStateFlow()
@@ -104,13 +104,8 @@ class MapTileProvider {
     }
 
     private fun fetchTile(x: Int, y: Int, zoom: Int): Bitmap {
-        val url = "https://tile.openstreetmap.org/$zoom/$x/$y.png"
-        val connection = URL(url).openConnection().apply {
-            setRequestProperty("User-Agent", "Reaream/0.1 (Android streaming app)")
-            connectTimeout = 5000
-            readTimeout = 5000
-        }
-        return BitmapFactory.decodeStream(connection.getInputStream())
+        val bytes = tileFetcher.fetch(TileKey(zoom, x, y))
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             ?: throw Exception("Failed to decode tile")
     }
 
