@@ -748,7 +748,7 @@ class StreamingEngine {
         if (targetKbps <= 0) return
         try {
             videoEncoder?.setParameters(Bundle().apply {
-                putInt(MediaFormat.KEY_BIT_RATE, targetKbps * 1000)
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, targetKbps * 1000)
             })
             Log.i(TAG, "Video bitrate target set to ${targetKbps}kbps")
         } catch (e: Exception) {
