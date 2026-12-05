@@ -120,19 +120,15 @@ fun StreamScreen(
     var liveSettingsVisible by remember { mutableStateOf(false) }
     var editingWidgets by remember { mutableStateOf<com.reaream.app.data.model.WidgetSettings?>(null) }
     var originalWidgets by remember { mutableStateOf<com.reaream.app.data.model.WidgetSettings?>(null) }
+    var pendingWidgetSave by remember { mutableStateOf<PendingWidgetSave?>(null) }
     val density = LocalDensity.current.density
     LaunchedEffect(density) { onSetDensity?.invoke(density) }
     ApplyStreamingScreenBlackout(enabled = streamState.isStreaming && screenBlackoutEnabled)
 
-    val currentWidgets = editingWidgets ?: settings.widgets
+    val currentWidgets = widgetsToShow(settings.widgets, editingWidgets, pendingWidgetSave)
 
-    LaunchedEffect(settings.widgets, widgetEditMode, editingWidgets) {
-        if (!widgetEditMode && editingWidgets != null && settings.widgets == editingWidgets) {
-            editingWidgets = null
-        }
-        if (!widgetEditMode && originalWidgets != null && settings.widgets == originalWidgets) {
-            originalWidgets = null
-        }
+    LaunchedEffect(settings.widgets) {
+        if (pendingWidgetSave?.replaces != settings.widgets) pendingWidgetSave = null
     }
 
     fun beginWidgetEdit() {
@@ -150,6 +146,8 @@ fun StreamScreen(
 
     fun finishWidgetEdit() {
         val finalWidgets = editingWidgets ?: settings.widgets
+        // Saving is asynchronous; without this the old layout shows until the save comes back.
+        pendingWidgetSave = PendingWidgetSave(widgets = finalWidgets, replaces = settings.widgets)
         onUpdateWidgets?.invoke(finalWidgets)
         onPreviewWidgets?.invoke(finalWidgets)
         editingWidgets = null
@@ -1204,6 +1202,22 @@ internal fun shouldUseCompactWidgetEditButtons(
     isLandscape: Boolean,
     screenWidthDp: Int,
 ): Boolean = !isLandscape && screenWidthDp <= 420
+
+/** The result of a finished widget edit, shown while the saved settings are still [replaces]. */
+internal data class PendingWidgetSave(
+    val widgets: com.reaream.app.data.model.WidgetSettings,
+    val replaces: com.reaream.app.data.model.WidgetSettings,
+)
+
+internal fun widgetsToShow(
+    saved: com.reaream.app.data.model.WidgetSettings,
+    editing: com.reaream.app.data.model.WidgetSettings?,
+    pendingSave: PendingWidgetSave?,
+): com.reaream.app.data.model.WidgetSettings = when {
+    editing != null -> editing
+    pendingSave != null && saved == pendingSave.replaces -> pendingSave.widgets
+    else -> saved
+}
 
 @Composable
 private fun CompactEditHint(

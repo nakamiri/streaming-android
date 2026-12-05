@@ -1,5 +1,9 @@
 package com.reaream.app.ui.stream
 
+import com.reaream.app.data.model.ClockWidgetConfig
+import com.reaream.app.data.model.MapWidgetConfig
+import com.reaream.app.data.model.WidgetSettings
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,5 +38,34 @@ class StreamScreenTest {
                 screenWidthDp = 411,
             )
         )
+    }
+
+    private val saved = WidgetSettings(mapWidget = MapWidgetConfig(enabled = true, zoom = 15))
+    private val edited = saved.copy(mapWidget = saved.mapWidget.copy(zoom = 17, sizeDp = 200))
+
+    @Test
+    fun `saved widgets are shown outside an edit`() {
+        assertEquals(saved, widgetsToShow(saved, editing = null, pendingSave = null))
+    }
+
+    @Test
+    fun `edit copy is shown while editing`() {
+        assertEquals(edited, widgetsToShow(saved, editing = edited, pendingSave = null))
+    }
+
+    @Test
+    fun `edit result stays shown after Done until the save arrives`() {
+        val pending = PendingWidgetSave(widgets = edited, replaces = saved)
+
+        assertEquals(edited, widgetsToShow(saved, editing = null, pendingSave = pending))
+        assertEquals(edited, widgetsToShow(edited, editing = null, pendingSave = pending))
+    }
+
+    @Test
+    fun `saved widgets win once they change after Done`() {
+        val pending = PendingWidgetSave(widgets = edited, replaces = saved)
+        val toggled = edited.copy(clockWidget = ClockWidgetConfig(enabled = true))
+
+        assertEquals(toggled, widgetsToShow(toggled, editing = null, pendingSave = pending))
     }
 }
