@@ -165,7 +165,7 @@ class RtmpReceiveRestreamTest {
             ),
         )
 
-        // Before the camera connects, held (black) frames already start the outgoing stream.
+        // Before the camera connects, held (plain gray) frames already start the outgoing stream.
         waitUntil("outgoing stream before the camera connects", 20_000) {
             engine.state.value.isStreaming && recorder.videoConfig() != null
         }
@@ -218,7 +218,7 @@ class RtmpReceiveRestreamTest {
             assertTrue("audio timestamp went back: $a -> $b", b >= a)
         }
 
-        // The camera's picture made it through decode -> GL -> encode (held frames alone are black).
+        // The camera's picture made it through decode -> GL -> encode (held frames alone are a darker plain gray).
         val lumas = decodeLuma(videoConfig, videoFrames)
         val bright = lumas.count { it > camera.pictureLuma * 0.6 }
         assertTrue("only $bright of ${lumas.size} decoded frames show the camera picture: $lumas", bright >= 30)

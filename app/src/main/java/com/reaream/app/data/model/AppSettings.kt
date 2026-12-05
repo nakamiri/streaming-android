@@ -93,7 +93,36 @@ data class WidgetSettings(
     val locationWidget: LocationWidgetConfig = LocationWidgetConfig(),
     val speedWidget: SpeedWidgetConfig = SpeedWidgetConfig(),
     val mapWidget: MapWidgetConfig = MapWidgetConfig(),
-)
+) {
+    /** Default sizes, and default positions for the given orientation; the other orientation is kept. */
+    fun withDefaultLayout(landscape: Boolean): WidgetSettings {
+        val clock = ClockWidgetConfig()
+        val location = LocationWidgetConfig()
+        val speed = SpeedWidgetConfig()
+        val map = MapWidgetConfig()
+        return copy(
+            clockWidget = clockWidget
+                .withPosition(landscape, clock.xFor(landscape), clock.yFor(landscape))
+                .copy(fontSize = clock.fontSize),
+            locationWidget = locationWidget
+                .withPosition(landscape, location.xFor(landscape), location.yFor(landscape))
+                .copy(fontSize = location.fontSize),
+            speedWidget = speedWidget
+                .withPosition(landscape, speed.xFor(landscape), speed.yFor(landscape))
+                .copy(fontSize = speed.fontSize),
+            mapWidget = mapWidget
+                .withPosition(landscape, map.xFor(landscape), map.yFor(landscape))
+                .copy(sizeDp = map.sizeDp),
+        )
+    }
+}
+
+/**
+ * Widget positions are fractions of the video frame, and a portrait and a landscape frame keep
+ * separate positions. The frame decides which set applies, so the preview must ask with the
+ * frame's orientation, not the screen's.
+ */
+fun isLandscapeFrame(width: Int, height: Int): Boolean = width > height
 
 @Serializable
 data class ClockWidgetConfig(
@@ -102,7 +131,15 @@ data class ClockWidgetConfig(
     val x: Float = 1.0f,
     val y: Float = 0.01f,
     val fontSize: Int = 14,
-)
+    val landscapeX: Float = 1.0f,
+    val landscapeY: Float = 0.02f,
+) {
+    fun xFor(landscape: Boolean): Float = if (landscape) landscapeX else x
+    fun yFor(landscape: Boolean): Float = if (landscape) landscapeY else y
+    fun withPosition(landscape: Boolean, x: Float, y: Float): ClockWidgetConfig =
+        if (landscape) copy(landscapeX = x, landscapeY = y) else copy(x = x, y = y)
+}
+
 
 @Serializable
 data class LocationWidgetConfig(
@@ -110,7 +147,15 @@ data class LocationWidgetConfig(
     val x: Float = 1.0f,
     val y: Float = 0.10f,
     val fontSize: Int = 12,
-)
+    val landscapeX: Float = 1.0f,
+    val landscapeY: Float = 0.26f,
+) {
+    fun xFor(landscape: Boolean): Float = if (landscape) landscapeX else x
+    fun yFor(landscape: Boolean): Float = if (landscape) landscapeY else y
+    fun withPosition(landscape: Boolean, x: Float, y: Float): LocationWidgetConfig =
+        if (landscape) copy(landscapeX = x, landscapeY = y) else copy(x = x, y = y)
+}
+
 
 @Serializable
 data class SpeedWidgetConfig(
@@ -119,7 +164,15 @@ data class SpeedWidgetConfig(
     val y: Float = 0.055f,
     val fontSize: Int = 14,
     val unit: SpeedUnit = SpeedUnit.KMH,
-)
+    val landscapeX: Float = 1.0f,
+    val landscapeY: Float = 0.14f,
+) {
+    fun xFor(landscape: Boolean): Float = if (landscape) landscapeX else x
+    fun yFor(landscape: Boolean): Float = if (landscape) landscapeY else y
+    fun withPosition(landscape: Boolean, x: Float, y: Float): SpeedWidgetConfig =
+        if (landscape) copy(landscapeX = x, landscapeY = y) else copy(x = x, y = y)
+}
+
 
 @Serializable
 data class MapWidgetConfig(
@@ -129,7 +182,15 @@ data class MapWidgetConfig(
     val sizeDp: Int = 120,
     val zoom: Int = 15,
     val showMarker: Boolean = true,
-)
+    val landscapeX: Float = 0.01f,
+    val landscapeY: Float = 0.02f,
+) {
+    fun xFor(landscape: Boolean): Float = if (landscape) landscapeX else x
+    fun yFor(landscape: Boolean): Float = if (landscape) landscapeY else y
+    fun withPosition(landscape: Boolean, x: Float, y: Float): MapWidgetConfig =
+        if (landscape) copy(landscapeX = x, landscapeY = y) else copy(x = x, y = y)
+}
+
 
 @Serializable
 enum class SpeedUnit(val displayName: String, val label: String) {

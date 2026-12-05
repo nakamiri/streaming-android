@@ -32,7 +32,7 @@ class SyntheticCamera(
     private val videoFrames = mutableListOf<Sample>()
     private val audioFrames = mutableListOf<Sample>()
 
-    /** Luma of the test picture; the composited output must be far brighter than black. */
+    /** Luma of the test picture; the composited output must be far brighter than the gray shown with no picture. */
     val pictureLuma = 200
 
     fun encode() {

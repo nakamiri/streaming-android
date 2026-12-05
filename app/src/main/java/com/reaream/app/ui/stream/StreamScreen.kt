@@ -176,6 +176,12 @@ fun StreamScreen(
     val previewWidth = if (streamState.videoWidth > 0) streamState.videoWidth else fallbackWidth
     val previewHeight = if (streamState.videoHeight > 0) streamState.videoHeight else fallbackHeight
     val safeAspect = computeVideoAspectRatio(previewWidth, previewHeight, isLandscape)
+    // The encoder's frame can differ from the screen (RTMP receive with the phone upright).
+    val widgetsLandscape = if (streamState.isStreaming && streamState.videoWidth > 0 && streamState.videoHeight > 0) {
+        com.reaream.app.data.model.isLandscapeFrame(streamState.videoWidth, streamState.videoHeight)
+    } else {
+        isLandscape
+    }
     val compactEditButtons = shouldUseCompactWidgetEditButtons(
         isLandscape = isLandscape,
         screenWidthDp = configuration.screenWidthDp,
@@ -188,10 +194,17 @@ fun StreamScreen(
     ) {
         Box(
             modifier = Modifier
-                .align(Alignment.Center)
+                // Landscape: keep to the start side so the control bar on the end side covers less video.
+                .align(if (isLandscape) Alignment.CenterStart else Alignment.Center)
                 .then(
-                    if (isLandscape) Modifier.fillMaxHeight().aspectRatio(safeAspect)
-                    else Modifier.fillMaxWidth().aspectRatio(safeAspect)
+                    if (isLandscape) {
+                        Modifier
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .fillMaxHeight()
+                            .aspectRatio(safeAspect)
+                    } else {
+                        Modifier.fillMaxWidth().aspectRatio(safeAspect)
+                    }
                 ),
         ) {
             CameraPreview(
@@ -219,6 +232,7 @@ fun StreamScreen(
                 mapBitmap = mapBitmap,
                 locationPermissionDenied = locationPermissionDenied,
                 isEditMode = widgetEditMode,
+                landscapeLayout = widgetsLandscape,
                 onUpdateWidgets = ::updateEditingWidgets,
                 onRecheckPermission = onRecheckPermission,
             )
@@ -347,30 +361,7 @@ fun StreamScreen(
                 ) {
                     androidx.compose.material3.Button(
                         onClick = {
-                            updateEditingWidgets(
-                                currentWidgets.copy(
-                                    clockWidget = currentWidgets.clockWidget.copy(
-                                        x = com.reaream.app.data.model.ClockWidgetConfig().x,
-                                        y = com.reaream.app.data.model.ClockWidgetConfig().y,
-                                        fontSize = com.reaream.app.data.model.ClockWidgetConfig().fontSize,
-                                    ),
-                                    locationWidget = currentWidgets.locationWidget.copy(
-                                        x = com.reaream.app.data.model.LocationWidgetConfig().x,
-                                        y = com.reaream.app.data.model.LocationWidgetConfig().y,
-                                        fontSize = com.reaream.app.data.model.LocationWidgetConfig().fontSize,
-                                    ),
-                                    speedWidget = currentWidgets.speedWidget.copy(
-                                        x = com.reaream.app.data.model.SpeedWidgetConfig().x,
-                                        y = com.reaream.app.data.model.SpeedWidgetConfig().y,
-                                        fontSize = com.reaream.app.data.model.SpeedWidgetConfig().fontSize,
-                                    ),
-                                    mapWidget = currentWidgets.mapWidget.copy(
-                                        x = com.reaream.app.data.model.MapWidgetConfig().x,
-                                        y = com.reaream.app.data.model.MapWidgetConfig().y,
-                                        sizeDp = com.reaream.app.data.model.MapWidgetConfig().sizeDp,
-                                    ),
-                                )
-                            )
+                            updateEditingWidgets(currentWidgets.withDefaultLayout(widgetsLandscape))
                         },
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF666666),
