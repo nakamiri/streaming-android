@@ -188,6 +188,32 @@ class StreamConfigTest {
     }
 
     @Test
+    fun `saveValidationError rejects a stream key stream without a url`() {
+        assertNotNull(StreamConfig(url = " ").saveValidationError())
+    }
+
+    @Test
+    fun `saveValidationError accepts an account linked stream without a url`() {
+        val config = StreamConfig(url = "", authType = AuthType.YOUTUBE_OAUTH)
+
+        assertNull(config.saveValidationError())
+    }
+
+    @Test
+    fun `saveValidationError rejects what cannot start for either auth type`() {
+        val rist = StreamConfig(url = "rist://example", protocol = StreamProtocol.RIST)
+        val oauthH265 = StreamConfig(authType = AuthType.YOUTUBE_OAUTH, videoCodec = VideoCodec.H265)
+
+        assertEquals(rist.startValidationError(), rist.saveValidationError())
+        assertTrue(oauthH265.saveValidationError()!!.contains("H.264"))
+    }
+
+    @Test
+    fun `saveValidationError accepts a stream that can start`() {
+        assertNull(StreamConfig(url = "rtmp://example/live").saveValidationError())
+    }
+
+    @Test
     fun `zero and negative encoder numbers are raised to the minimum`() {
         val limited = StreamConfig(videoBitrate = 0, audioBitrate = -1, fps = 0, srtLatency = -5).withEncoderLimits()
 

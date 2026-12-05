@@ -42,7 +42,7 @@ private enum class Platform(
         displayName = "YouTube",
         icon = Icons.Filled.PlayCircle,
         protocol = StreamProtocol.RTMP,
-        defaultUrl = "rtmp://a.rtmp.youtube.com/live2",
+        defaultUrl = YOUTUBE_RTMP_URL,
         defaultAudioBitrate = 128,
         videoCodec = VideoCodec.H264,
     ),
@@ -113,6 +113,10 @@ fun StreamWizardScreen(
     var selectedBroadcastId by remember { mutableStateOf<String?>(null) }
     var isLoadingBroadcasts by remember { mutableStateOf(false) }
 
+    var saveError by remember { mutableStateOf<String?>(null) }
+    // The error is about the inputs of an earlier step, so it goes away once the user leaves the last one.
+    LaunchedEffect(step) { saveError = null }
+
     val scope = rememberCoroutineScope()
 
     val isYouTubeOAuth = platform == Platform.YOUTUBE && useOAuth
@@ -158,7 +162,7 @@ fun StreamWizardScreen(
     } else {
         when (currentStep) {
             0 -> platform != null
-            1 -> platform == Platform.CUSTOM || url.isNotBlank()
+            1 -> url.isNotBlank()
             2 -> true
             else -> true
         }
@@ -213,55 +217,55 @@ fun StreamWizardScreen(
                             Text("Next")
                         }
                     } else {
-                        Button(onClick = {
+                        Button(enabled = canProceed(step), onClick = {
                             val p = platform ?: return@Button
-                            if (isYouTubeOAuth) {
+                            val config = if (isYouTubeOAuth) {
                                 val displayName = channelName.ifBlank { "OAuth" }
                                 val existingBroadcast = existingBroadcasts
                                     .firstOrNull { it.id == selectedBroadcastId }
                                     .takeIf { useExistingBroadcast }
-                                onSave(
-                                    StreamConfig(
-                                        name = "YouTube ($displayName)",
-                                        url = "", // Will be set at stream start
-                                        streamKey = "",
-                                        protocol = p.protocol,
-                                        videoBitrate = quality.videoBitrate,
-                                        audioBitrate = p.defaultAudioBitrate,
-                                        resolution = quality.resolution,
-                                        fps = quality.fps,
-                                        videoCodec = p.videoCodec,
-                                        authType = AuthType.YOUTUBE_OAUTH,
-                                        youtubeChannelId = channelId,
-                                        youtubeChannelName = displayName,
-                                        youtubeBroadcastTitle = if (useExistingBroadcast) {
-                                            existingBroadcast?.title.orEmpty()
-                                        } else {
-                                            broadcastTitle
-                                        },
-                                        youtubeBroadcastId = existingBroadcast?.id.orEmpty(),
-                                        youtubePrivacy = privacy,
-                                        youtubeLatency = youtubeLatency,
-                                        youtubeAutoStart = youtubeAutoStart,
-                                        youtubeAutoStop = youtubeAutoStop,
-                                    )
+                                StreamConfig(
+                                    name = "YouTube ($displayName)",
+                                    url = "", // Will be set at stream start
+                                    streamKey = "",
+                                    protocol = p.protocol,
+                                    videoBitrate = quality.videoBitrate,
+                                    audioBitrate = p.defaultAudioBitrate,
+                                    resolution = quality.resolution,
+                                    fps = quality.fps,
+                                    videoCodec = p.videoCodec,
+                                    authType = AuthType.YOUTUBE_OAUTH,
+                                    youtubeChannelId = channelId,
+                                    youtubeChannelName = displayName,
+                                    youtubeBroadcastTitle = if (useExistingBroadcast) {
+                                        existingBroadcast?.title.orEmpty()
+                                    } else {
+                                        broadcastTitle
+                                    },
+                                    youtubeBroadcastId = existingBroadcast?.id.orEmpty(),
+                                    youtubePrivacy = privacy,
+                                    youtubeLatency = youtubeLatency,
+                                    youtubeAutoStart = youtubeAutoStart,
+                                    youtubeAutoStop = youtubeAutoStop,
                                 )
                             } else {
-                                onSave(
-                                    StreamConfig(
-                                        name = if (p == Platform.CUSTOM) "Custom" else p.displayName,
-                                        url = url,
-                                        streamKey = streamKey,
-                                        protocol = p.protocol,
-                                        videoBitrate = quality.videoBitrate,
-                                        audioBitrate = p.defaultAudioBitrate,
-                                        resolution = quality.resolution,
-                                        fps = quality.fps,
-                                        videoCodec = p.videoCodec,
-                                    )
+                                StreamConfig(
+                                    name = if (p == Platform.CUSTOM) "Custom" else p.displayName,
+                                    url = url,
+                                    streamKey = streamKey,
+                                    protocol = p.protocol,
+                                    videoBitrate = quality.videoBitrate,
+                                    audioBitrate = p.defaultAudioBitrate,
+                                    resolution = quality.resolution,
+                                    fps = quality.fps,
+                                    videoCodec = p.videoCodec,
                                 )
+                            }.withEncoderLimits()
+                            saveError = config.saveValidationError()
+                            if (saveError == null) {
+                                onSave(config)
+                                onBack()
                             }
-                            onBack()
                         }) {
                             Text("Done")
                         }
@@ -283,6 +287,15 @@ fun StreamWizardScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 16.dp),
             )
+
+            saveError?.let { error ->
+                Text(
+                    error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
+                )
+            }
 
             // Step content
             AnimatedContent(

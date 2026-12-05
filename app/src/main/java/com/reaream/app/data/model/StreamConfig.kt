@@ -100,3 +100,12 @@ fun StreamConfig.startValidationError(): String? = when {
         "RTMP/RTMPS 配信は現在 H.264 のみサポートしています。"
     else -> null
 }
+
+/** What stops a stream from being saved: everything that would stop it from starting. */
+fun StreamConfig.saveValidationError(): String? {
+    // An account-linked stream gets its URL from YouTube at start, so a blank one is not a mistake.
+    val urlFilledAtStart = authType == AuthType.YOUTUBE_OAUTH && url.isBlank()
+    return (if (urlFilledAtStart) copy(url = YOUTUBE_RTMP_URL) else this).startValidationError()
+}
+
+const val YOUTUBE_RTMP_URL = "rtmp://a.rtmp.youtube.com/live2"
