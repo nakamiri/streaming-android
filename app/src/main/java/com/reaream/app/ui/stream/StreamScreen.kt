@@ -1022,7 +1022,11 @@ fun CameraPreview(
         }, ContextCompat.getMainExecutor(context))
 
         onDispose {
-            try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
+            // Leaving this screen mid-stream (Settings) must not stop the camera feeding the encoder.
+            val live = engine.state.value.let { it.isStreaming || it.isConnecting }
+            if (!live) {
+                try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
+            }
         }
     }
 
