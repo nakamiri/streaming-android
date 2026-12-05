@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.LocalConfiguration
@@ -57,9 +58,11 @@ import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
 import com.reaream.app.camera.getVideoStabilizationSupport
 import com.reaream.app.camera.resolveVideoStabilizationRequest
+import com.reaream.app.data.model.AUDIO_BITRATE_KBPS_LIMITS
 import com.reaream.app.data.model.AppSettings
 import com.reaream.app.data.model.AudioInputMode
 import com.reaream.app.data.model.Resolution
+import com.reaream.app.data.model.VIDEO_BITRATE_KBPS_LIMITS
 import com.reaream.app.data.model.VideoStabilizationMode
 import com.reaream.app.streaming.StreamingEngine
 import com.reaream.app.data.model.VideoSourceMode
@@ -581,8 +584,19 @@ private fun LiveStreamSettingsDialog(
     var videoBitrateText by remember(stream.videoBitrate) { mutableStateOf(stream.videoBitrate.toString()) }
     var audioBitrateText by remember(stream.audioBitrate) { mutableStateOf(stream.audioBitrate.toString()) }
 
+    // Closing does not move focus off a field, so text still being typed is applied here.
+    val closeDialog = {
+        committedBitrateKbps(videoBitrateText, VIDEO_BITRATE_KBPS_LIMITS)
+            ?.takeIf { it != stream.videoBitrate }
+            ?.let(onSetVideoBitrate)
+        committedBitrateKbps(audioBitrateText, AUDIO_BITRATE_KBPS_LIMITS)
+            ?.takeIf { it != stream.audioBitrate }
+            ?.let(onSetAudioBitrate)
+        onDismiss()
+    }
+
     androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = closeDialog,
         title = { androidx.compose.material3.Text("配信設定") },
         text = {
             Column(
@@ -611,6 +625,7 @@ private fun LiveStreamSettingsDialog(
                     valueText = videoBitrateText,
                     onValueTextChange = { videoBitrateText = it },
                     range = 1000..12000,
+                    limits = VIDEO_BITRATE_KBPS_LIMITS,
                     unitLabel = "kbps",
                     onSelect = onSetVideoBitrate,
                     formatter = { compactVideoPresetLabel(it) },
@@ -623,6 +638,7 @@ private fun LiveStreamSettingsDialog(
                     valueText = audioBitrateText,
                     onValueTextChange = { audioBitrateText = it },
                     range = 64..320,
+                    limits = AUDIO_BITRATE_KBPS_LIMITS,
                     unitLabel = "kbps",
                     onSelect = onSetAudioBitrate,
                     formatter = { "${it}k" },
@@ -640,7 +656,7 @@ private fun LiveStreamSettingsDialog(
             }
         },
         confirmButton = {
-            androidx.compose.material3.TextButton(onClick = onDismiss) {
+            androidx.compose.material3.TextButton(onClick = closeDialog) {
                 androidx.compose.material3.Text("閉じる")
             }
         },
@@ -655,10 +671,15 @@ private fun BitrateSection(
     valueText: String,
     onValueTextChange: (String) -> Unit,
     range: IntRange,
+    limits: IntRange,
     unitLabel: String,
     onSelect: (Int) -> Unit,
     formatter: (Int) -> String,
 ) {
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var textFieldFocused by remember { mutableStateOf(false) }
+    // The encoder gets a slider value when the drag ends; this is the thumb position until then.
+    var dragValue by remember(current) { mutableStateOf<Float?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, color = Color.White, fontSize = 14.sp)
         Row(
@@ -668,23 +689,37 @@ private fun BitrateSection(
         ) {
             androidx.compose.material3.OutlinedTextField(
                 value = valueText,
-                onValueChange = { raw ->
-                    val filtered = raw.filter { it.isDigit() }
-                    onValueTextChange(filtered)
-                    filtered.toIntOrNull()?.let { onSelect(it.coerceIn(range)) }
-                },
-                modifier = Modifier.width(110.dp),
+                onValueChange = { raw -> onValueTextChange(raw.filter { it.isDigit() }) },
+                modifier = Modifier
+                    .width(110.dp)
+                    .onFocusChanged { focus ->
+                        // Applied here, not per keystroke: the live encoder must not get each prefix of the number.
+                        if (textFieldFocused && !focus.isFocused) {
+                            val committed = committedBitrateKbps(valueText, limits) ?: current
+                            onValueTextChange(committed.toString())
+                            if (committed != current) onSelect(committed)
+                        }
+                        textFieldFocused = focus.isFocused
+                    },
                 singleLine = true,
                 label = { Text("Value") },
                 suffix = { Text(unitLabel) },
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    onDone = { focusManager.clearFocus() },
+                ),
             )
             androidx.compose.material3.Slider(
-                value = current.toFloat(),
+                value = dragValue ?: current.toFloat(),
                 onValueChange = {
-                    val selected = it.toInt().coerceIn(range)
-                    onValueTextChange(selected.toString())
-                    onSelect(selected)
+                    dragValue = it
+                    onValueTextChange(it.toInt().coerceIn(range).toString())
+                },
+                onValueChangeFinished = {
+                    dragValue?.let { onSelect(it.toInt().coerceIn(range)) }
                 },
                 valueRange = range.first.toFloat()..range.last.toFloat(),
                 modifier = Modifier.weight(1f),
