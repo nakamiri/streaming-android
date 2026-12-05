@@ -541,6 +541,17 @@ class RtmpIngestControllerTest {
         assertEquals("H.264 1080x1920", status.videoDescription)
     }
 
+    @Test
+    fun `absurd metadata size is ignored and the default hint is used`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = false)
+        publish()
+        controller.onMetadata(StreamMetadata.fromAmf(mapOf("width" to 1e12, "height" to Double.POSITIVE_INFINITY)))
+
+        controller.onVideo(h264, 0)
+
+        assertEquals(1920 to 1080, factory.videoSizeHints.single())
+    }
+
     // --- held frames and fps ---
 
     @Test
