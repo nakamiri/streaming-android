@@ -36,7 +36,7 @@ class RtmpConnection(
         suspendCancellableCoroutine { continuation ->
             val client = RtmpClient(object : ConnectChecker {
                 override fun onConnectionStarted(url: String) {
-                    Log.d(TAG, "Connection started: $url")
+                    Log.d(TAG, "Connection started: ${withoutStreamKey(url)}")
                 }
 
                 override fun onConnectionSuccess() {
@@ -214,4 +214,12 @@ class RtmpConnection(
     companion object {
         private const val TAG = "RtmpConnection"
     }
+}
+
+/** The URL without its last path segment and query, which carry the stream key. */
+internal fun withoutStreamKey(url: String): String {
+    val base = url.substringBefore('?')
+    val pathStart = base.indexOf('/', base.indexOf("://") + 3)
+    val keyStart = base.lastIndexOf('/')
+    return if (pathStart < 0 || keyStart <= pathStart) base else base.substring(0, keyStart) + "/***"
 }
