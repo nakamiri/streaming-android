@@ -22,6 +22,7 @@ data class StreamConfig(
     val youtubeChannelId: String = "",
     val youtubeChannelName: String = "",
     val youtubeBroadcastTitle: String = "",
+    val youtubeBroadcastId: String = "",
     val youtubePrivacy: YouTubePrivacy = YouTubePrivacy.UNLISTED,
     val youtubeLatency: YouTubeLatency = YouTubeLatency.NORMAL,
     val youtubeAutoStart: Boolean = true,

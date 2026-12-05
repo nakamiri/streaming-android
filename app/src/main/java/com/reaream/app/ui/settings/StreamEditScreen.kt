@@ -59,6 +59,7 @@ fun StreamEditScreen(
     var youtubeLatency by remember(stream) { mutableStateOf(stream.youtubeLatency) }
     var youtubeAutoStart by remember(stream) { mutableStateOf(stream.youtubeAutoStart) }
     var youtubeAutoStop by remember(stream) { mutableStateOf(stream.youtubeAutoStop) }
+    var youtubeBroadcastId by remember(stream) { mutableStateOf(stream.youtubeBroadcastId) }
 
     // YouTube OAuth state (only relevant when authType == YOUTUBE_OAUTH)
     var channelName by remember { mutableStateOf(youtubeAuthManager?.getChannelName() ?: stream.youtubeChannelName) }
@@ -118,6 +119,7 @@ fun StreamEditScreen(
                                 authType = stream.authType,
                                 youtubeChannelName = channelName,
                                 youtubeBroadcastTitle = stream.youtubeBroadcastTitle,
+                                youtubeBroadcastId = youtubeBroadcastId,
                                 youtubePrivacy = stream.youtubePrivacy,
                                 youtubeLatency = youtubeLatency,
                                 youtubeAutoStart = youtubeAutoStart,
@@ -492,6 +494,20 @@ fun StreamEditScreen(
                 HorizontalDivider()
 
                 Text("YouTube Live 設定", style = MaterialTheme.typography.labelLarge)
+
+                if (youtubeBroadcastId.isNotBlank()) {
+                    ListItem(
+                        headlineContent = { Text(stream.youtubeBroadcastTitle.ifBlank { "既存の配信枠" }) },
+                        supportingContent = {
+                            Text("配信開始時にこの配信枠を使います。YouTube 側で終了済みの場合は開始時に選び直します")
+                        },
+                        trailingContent = {
+                            TextButton(onClick = { youtubeBroadcastId = "" }) {
+                                Text("解除")
+                            }
+                        },
+                    )
+                }
 
                 Text("配信遅延", style = MaterialTheme.typography.labelMedium)
                 YouTubeLatency.entries.forEach { mode ->

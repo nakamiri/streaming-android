@@ -217,6 +217,9 @@ fun StreamWizardScreen(
                             val p = platform ?: return@Button
                             if (isYouTubeOAuth) {
                                 val displayName = channelName.ifBlank { "OAuth" }
+                                val existingBroadcast = existingBroadcasts
+                                    .firstOrNull { it.id == selectedBroadcastId }
+                                    .takeIf { useExistingBroadcast }
                                 onSave(
                                     StreamConfig(
                                         name = "YouTube ($displayName)",
@@ -231,7 +234,12 @@ fun StreamWizardScreen(
                                         authType = AuthType.YOUTUBE_OAUTH,
                                         youtubeChannelId = channelId,
                                         youtubeChannelName = displayName,
-                                        youtubeBroadcastTitle = if (useExistingBroadcast) "" else broadcastTitle,
+                                        youtubeBroadcastTitle = if (useExistingBroadcast) {
+                                            existingBroadcast?.title.orEmpty()
+                                        } else {
+                                            broadcastTitle
+                                        },
+                                        youtubeBroadcastId = existingBroadcast?.id.orEmpty(),
                                         youtubePrivacy = privacy,
                                         youtubeLatency = youtubeLatency,
                                         youtubeAutoStart = youtubeAutoStart,

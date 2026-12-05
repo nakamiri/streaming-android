@@ -125,6 +125,19 @@ class StreamConfigTest {
     }
 
     @Test
+    fun `settings saved before the broadcast id existed load with no saved broadcast`() {
+        val config = json.decodeFromString<StreamConfig>("""{"name":"Old","authType":"YOUTUBE_OAUTH"}""")
+        assertEquals("", config.youtubeBroadcastId)
+    }
+
+    @Test
+    fun `saved broadcast id survives a serialization round trip`() {
+        val config = StreamConfig(authType = AuthType.YOUTUBE_OAUTH, youtubeBroadcastId = "abc123")
+        val decoded = json.decodeFromString<StreamConfig>(json.encodeToString(config))
+        assertEquals("abc123", decoded.youtubeBroadcastId)
+    }
+
+    @Test
     fun `auto reconnect attempts are clamped to valid range`() {
         assertEquals(MIN_AUTO_RECONNECT_ATTEMPTS, 0.clampAutoReconnectAttempts())
         assertEquals(4, 4.clampAutoReconnectAttempts())

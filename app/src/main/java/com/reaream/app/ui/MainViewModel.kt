@@ -12,6 +12,7 @@ import com.reaream.app.data.MapTileProvider
 import com.reaream.app.data.SettingsRepository
 import com.reaream.app.data.YouTubeApiClient
 import com.reaream.app.data.YouTubeAuthManager
+import com.reaream.app.data.savedBroadcastIdIfListed
 import com.reaream.app.data.model.*
 import com.reaream.app.service.StreamingService
 import com.reaream.app.streaming.AudioCapture
@@ -234,6 +235,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val upcoming = youtubeApiClient.listBroadcasts("upcoming").getOrDefault(emptyList())
             val live = youtubeApiClient.listBroadcasts("active").getOrDefault(emptyList())
             val all = live + upcoming
+
+            // The broadcast chosen in the wizard starts without asking again while YouTube still lists it.
+            // The picker's buttons work while the list loads; a choice made there must not be overridden.
+            if (!_broadcastPicker.value.isLoading) return@launch
+            savedBroadcastIdIfListed(config.youtubeBroadcastId, all)?.let { savedId ->
+                _broadcastPicker.value = BroadcastPickerState(config = config)
+                startWithBroadcast(savedId)
+                return@launch
+            }
 
             _broadcastPicker.value = BroadcastPickerState(
                 isVisible = true,
