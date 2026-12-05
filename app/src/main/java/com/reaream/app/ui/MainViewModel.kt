@@ -394,6 +394,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchCamera() {
+        // The other camera starts with its light off (the front one has none), so the button must agree.
+        _torchEnabled.value = false
         viewModelScope.launch {
             settingsRepo.update {
                 it.copy(camera = it.camera.copy(useFrontCamera = !it.camera.useFrontCamera))

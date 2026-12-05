@@ -219,7 +219,7 @@ fun StreamScreen(
                 onCameraZoomRange = { min, max ->
                     minZoomRatio = min
                     maxZoomRatio = max
-                    if (zoomRatio < min) zoomRatio = 1.0f
+                    if (zoomRatio < min || zoomRatio > max) zoomRatio = 1.0f
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -902,7 +902,21 @@ fun CameraPreview(
     val cameraManager = remember(context) {
         context.getSystemService(CameraManager::class.java)
     }
-    val displayRotation = view.display?.rotation ?: Surface.ROTATION_0
+    var displayRotation by remember { mutableIntStateOf(view.display?.rotation ?: Surface.ROTATION_0) }
+    // A 180-degree turn changes no configuration, so only a display listener sees it.
+    DisposableEffect(view) {
+        val displayManager = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                view.display?.rotation?.let { displayRotation = it }
+            }
+        }
+        displayManager.registerDisplayListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+        displayRotation = view.display?.rotation ?: displayRotation
+        onDispose { displayManager.unregisterDisplayListener(listener) }
+    }
 
     val cameraSelector = if (useFrontCamera) {
         CameraSelector.DEFAULT_FRONT_CAMERA
