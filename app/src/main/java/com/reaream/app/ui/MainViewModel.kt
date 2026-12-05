@@ -376,8 +376,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleMute() {
         viewModelScope.launch {
+            // The settings collector in init applies the new value to audioCapture.
             settingsRepo.update { it.copy(audio = it.audio.copy(muted = !it.audio.muted)) }
-            audioCapture.isMuted = !audioCapture.isMuted
         }
     }
 
