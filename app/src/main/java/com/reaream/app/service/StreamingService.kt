@@ -16,8 +16,10 @@ import com.reaream.app.data.model.AppSettings
 import com.reaream.app.data.model.AudioInputMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -26,25 +28,32 @@ import kotlinx.coroutines.runBlocking
 class StreamingService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val settingsRepo by lazy { SettingsRepository(applicationContext) }
+    // Replaced in tests.
+    internal var settingsSource: () -> Flow<AppSettings> = { SettingsRepository(applicationContext).settings }
+    private val settings by lazy { settingsSource() }
     private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
-    private var notificationUpdatesStarted = false
+    private var inForeground = false
+    private var settingsJob: Job? = null
+    private var latestSettings = AppSettings()
     private var statusText: String = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> startForegroundWithNotification()
             ACTION_UPDATE_INFO -> {
-                statusText = intent.getStringExtra(EXTRA_STATUS_TEXT).orEmpty()
-                serviceScope.launch {
-                    val settings = settingsRepo.settings.first()
-                    notificationManager.notify(
-                        NOTIFICATION_ID,
-                        buildNotification(settings, createContentIntent()),
-                    )
+                if (inForeground) {
+                    statusText = intent.getStringExtra(EXTRA_STATUS_TEXT).orEmpty()
+                    postNotification()
+                } else {
+                    // startId keeps a start request queued behind this one alive.
+                    stopSelf(startId)
                 }
             }
             ACTION_STOP -> {
+                inForeground = false
+                statusText = ""
+                settingsJob?.cancel()
+                settingsJob = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -53,9 +62,8 @@ class StreamingService : Service() {
     }
 
     private fun startForegroundWithNotification() {
-        val pendingIntent = createContentIntent()
-        val initialSettings = runBlocking { settingsRepo.settings.first() }
-        val notification = buildNotification(initialSettings, pendingIntent)
+        latestSettings = runBlocking { settings.first() }
+        val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             startForeground(
@@ -66,18 +74,22 @@ class StreamingService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        inForeground = true
 
-        if (!notificationUpdatesStarted) {
-            notificationUpdatesStarted = true
-            serviceScope.launch {
-                settingsRepo.settings.collect { settings ->
-                    notificationManager.notify(
-                        NOTIFICATION_ID,
-                        buildNotification(settings, pendingIntent),
-                    )
+        if (settingsJob == null) {
+            settingsJob = serviceScope.launch {
+                settings.collect {
+                    latestSettings = it
+                    postNotification()
                 }
             }
         }
+    }
+
+    private fun postNotification() {
+        // A notification posted outside the foreground state would outlive the service.
+        if (!inForeground) return
+        notificationManager.notify(NOTIFICATION_ID, buildNotification())
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -96,11 +108,8 @@ class StreamingService : Service() {
         )
     }
 
-    private fun buildNotification(
-        settings: AppSettings,
-        contentIntent: PendingIntent,
-    ): android.app.Notification {
-        val sourceLabel = when (settings.audio.inputMode) {
+    private fun buildNotification(): android.app.Notification {
+        val sourceLabel = when (latestSettings.audio.inputMode) {
             AudioInputMode.MICROPHONE -> getString(R.string.stream_notification_source_mic)
             AudioInputMode.TEST_TONE -> getString(R.string.stream_notification_source_tone)
             AudioInputMode.RTMP_RECEIVE -> getString(R.string.stream_notification_source_rtmp)
@@ -111,7 +120,7 @@ class StreamingService : Service() {
             .setContentTitle(getString(R.string.stream_notification_title))
             .setContentText(statusText.ifBlank { fallbackText })
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentIntent(contentIntent)
+            .setContentIntent(createContentIntent())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
