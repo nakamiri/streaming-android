@@ -523,11 +523,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (it.streams.size <= 1) return@update it
                 val streams = it.streams.toMutableList()
                 streams.removeAt(index)
-                val selectedIndex = if (it.selectedStreamIndex >= streams.size) {
-                    streams.size - 1
-                } else {
-                    it.selectedStreamIndex
-                }
+                val selectedIndex = selectedIndexAfterDelete(it.selectedStreamIndex, index, streams.size)
                 it.copy(streams = streams, selectedStreamIndex = selectedIndex)
             }
         }
@@ -743,4 +739,10 @@ internal fun audioModeAfterVideoSourceChange(
     newSource == VideoSourceMode.CAMERA && currentAudioMode == AudioInputMode.RTMP_RECEIVE ->
         AudioInputMode.MICROPHONE
     else -> currentAudioMode
+}
+
+/** Selected index after removing [deletedIndex], so the selection stays on the same stream. */
+internal fun selectedIndexAfterDelete(selectedIndex: Int, deletedIndex: Int, remainingCount: Int): Int {
+    val shifted = if (deletedIndex < selectedIndex) selectedIndex - 1 else selectedIndex
+    return shifted.coerceIn(0, (remainingCount - 1).coerceAtLeast(0))
 }
