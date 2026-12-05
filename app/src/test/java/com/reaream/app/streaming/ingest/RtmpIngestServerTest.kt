@@ -8,7 +8,10 @@ import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 
 /** Runs the server on a real loopback socket, the way the camera talks to it over Wi-Fi. */
 class RtmpIngestServerTest {
@@ -214,5 +217,45 @@ class RtmpIngestServerTest {
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previousHandler)
         }
+    }
+
+    @Test
+    fun `publisher accepted while the server is stopping is closed`() {
+        val camera = Socket().also { clients += it }
+        val accepted = ServerSocket(0).use { helper ->
+            camera.connect(InetSocketAddress("127.0.0.1", helper.localPort), 2000)
+            helper.accept()
+        }
+        camera.soTimeout = 2000
+        val accepting = CountDownLatch(1)
+        val closing = CountDownLatch(1)
+        // accept() had already taken the connection when stop() closed the server socket.
+        val racing = object : ServerSocket() {
+            private var handedOut = false
+
+            override fun accept(): Socket {
+                accepting.countDown()
+                closing.await()
+                if (handedOut) throw SocketException("Socket closed")
+                handedOut = true
+                return accepted
+            }
+
+            override fun close() {
+                super.close()
+                closing.countDown()
+            }
+        }
+        val server = RtmpIngestServer(port, listener, callbacks, {}) { racing }.also {
+            server = it
+            it.start()
+        }
+        accepting.await()
+
+        server.stop()
+
+        val read = runCatching { camera.getInputStream().read() }
+        assertFalse("connection is still open", read.exceptionOrNull() is SocketTimeoutException)
+        assertEquals(listOf("listening"), callbacks.events.toList())
     }
 }

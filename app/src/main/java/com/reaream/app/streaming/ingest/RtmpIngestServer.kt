@@ -19,12 +19,20 @@ interface RtmpIngestServerHandle {
  * Wi-Fi drop is accepted immediately instead of waiting for the old socket to time out.
  * Events from replaced sessions are not forwarded.
  */
-class RtmpIngestServer(
+class RtmpIngestServer internal constructor(
     private val port: Int,
     private val publishListener: RtmpPublishListener,
     private val callbacks: Callbacks,
-    private val log: (String) -> Unit = {},
+    private val log: (String) -> Unit,
+    private val openServerSocket: () -> ServerSocket,
 ) : RtmpIngestServerHandle {
+    constructor(
+        port: Int,
+        publishListener: RtmpPublishListener,
+        callbacks: Callbacks,
+        log: (String) -> Unit = {},
+    ) : this(port, publishListener, callbacks, log, { ServerSocket() })
+
     interface Callbacks {
         fun onListening(port: Int) {}
         fun onClientConnected(remoteAddress: String) {}
@@ -39,12 +47,15 @@ class RtmpIngestServer(
     @Volatile private var running = false
     private var acceptThread: Thread? = null
 
+    /** Makes stop() and the hand-over of an accepted socket to a session exclude each other. */
+    private val sessionLock = Any()
+
     @Synchronized
     override fun start() {
         if (running) return
         running = true
         val socket = try {
-            ServerSocket().apply {
+            openServerSocket().apply {
                 reuseAddress = true
                 bind(InetSocketAddress(port))
             }
@@ -62,11 +73,14 @@ class RtmpIngestServer(
     override fun stop() {
         if (!running) return
         running = false
-        activeSessionId.incrementAndGet()
-        closeQuietly(serverSocket)
-        closeQuietly(clientSocket)
-        serverSocket = null
-        clientSocket = null
+        val listening = serverSocket
+        synchronized(sessionLock) {
+            serverSocket = null
+            activeSessionId.incrementAndGet()
+            closeQuietly(clientSocket)
+            clientSocket = null
+        }
+        closeQuietly(listening)
         acceptThread?.join(1000)
         acceptThread = null
     }
@@ -82,9 +96,16 @@ class RtmpIngestServer(
                 }
                 return
             }
-            val sessionId = activeSessionId.incrementAndGet()
-            closeQuietly(clientSocket)
-            clientSocket = socket
+            val sessionId = synchronized(sessionLock) {
+                // stop() can run while accept() is returning a connection; nobody would close that session.
+                if (serverSocket !== server) {
+                    closeQuietly(socket)
+                    return
+                }
+                closeQuietly(clientSocket)
+                clientSocket = socket
+                activeSessionId.incrementAndGet()
+            }
             Thread({ runSession(socket, sessionId) }, "RtmpIngestSession-$sessionId").start()
         }
     }
