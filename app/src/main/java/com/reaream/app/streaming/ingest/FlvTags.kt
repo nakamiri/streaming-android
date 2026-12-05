@@ -318,6 +318,8 @@ data class StreamMetadata(
         private const val FOURCC_AVC1 = 0x61766331L
         private const val FOURCC_HVC1 = 0x68766331L
         private const val FOURCC_MP4A = 0x6D703461L
+        /** Sizes become decoder and Surface size hints; nothing we decode is larger than 8K. */
+        private const val MAX_DIMENSION = 8192
 
         fun fromAmf(values: Map<String, Any?>): StreamMetadata {
             fun number(vararg keys: String): Double? =
@@ -338,8 +340,8 @@ data class StreamMetadata(
                 else -> null
             }
             return StreamMetadata(
-                width = number("width")?.toInt()?.takeIf { it > 0 },
-                height = number("height")?.toInt()?.takeIf { it > 0 },
+                width = number("width")?.toInt()?.takeIf { it in 1..MAX_DIMENSION },
+                height = number("height")?.toInt()?.takeIf { it in 1..MAX_DIMENSION },
                 frameRate = number("framerate", "videoframerate")?.takeIf { it > 0 },
                 videoCodec = codec("videocodecid"),
                 audioCodec = codec("audiocodecid"),
