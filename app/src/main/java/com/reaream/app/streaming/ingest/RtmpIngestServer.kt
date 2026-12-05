@@ -18,13 +18,15 @@ interface RtmpIngestServerHandle {
  * A connection takes over when it reaches `publish`, not when it connects, so a source that reconnects
  * after a Wi-Fi drop replaces its old socket at once while a connection that never publishes disturbs nothing.
  * Only the session that published last is reported; connections before `publish` and replaced ones are silent.
- * At most [MAX_WAITING_SESSIONS] connections wait for `publish`; one more closes the oldest of them.
+ * At most [MAX_WAITING_SESSIONS] connections wait for `publish`; one more closes the oldest of them,
+ * and one that sends nothing for [PRE_PUBLISH_TIMEOUT_MS] is closed.
  */
 class RtmpIngestServer internal constructor(
     private val port: Int,
     private val publishListener: RtmpPublishListener,
     private val callbacks: Callbacks,
     private val log: (String) -> Unit,
+    private val prePublishTimeoutMs: Int,
     private val openServerSocket: () -> ServerSocket,
 ) : RtmpIngestServerHandle {
     constructor(
@@ -32,7 +34,7 @@ class RtmpIngestServer internal constructor(
         publishListener: RtmpPublishListener,
         callbacks: Callbacks,
         log: (String) -> Unit = {},
-    ) : this(port, publishListener, callbacks, log, { ServerSocket() })
+    ) : this(port, publishListener, callbacks, log, PRE_PUBLISH_TIMEOUT_MS, { ServerSocket() })
 
     interface Callbacks {
         fun onListening(port: Int) {}
@@ -126,7 +128,7 @@ class RtmpIngestServer internal constructor(
         var error: String? = null
         try {
             socket.tcpNoDelay = true
-            socket.soTimeout = READ_TIMEOUT_MS
+            socket.soTimeout = prePublishTimeoutMs
             socket.receiveBufferSize = RECEIVE_BUFFER_BYTES
             RtmpServerSession(
                 input = socket.getInputStream(),
@@ -180,6 +182,7 @@ class RtmpIngestServer internal constructor(
             synchronized(forwardLock) {
                 if (activeSessionId != sessionId) {
                     if (!promote(sessionId, socket)) return
+                    socket.soTimeout = READ_TIMEOUT_MS
                     callbacks.onClientConnected(remote)
                 }
                 publishListener.onPublishStart(app, streamName)
@@ -207,6 +210,7 @@ class RtmpIngestServer internal constructor(
     companion object {
         private const val NO_SESSION = 0
         private const val MAX_WAITING_SESSIONS = 4
+        private const val PRE_PUBLISH_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 10_000
         private const val RECEIVE_BUFFER_BYTES = 1024 * 1024
     }

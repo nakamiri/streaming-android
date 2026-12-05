@@ -57,8 +57,11 @@ class RtmpIngestServerTest {
         server?.stop()
     }
 
-    private fun startServer(publishListener: RtmpPublishListener = listener): RtmpIngestServer =
-        RtmpIngestServer(port, publishListener, callbacks).also {
+    private fun startServer(
+        publishListener: RtmpPublishListener = listener,
+        prePublishTimeoutMs: Int = 10_000,
+    ): RtmpIngestServer =
+        RtmpIngestServer(port, publishListener, callbacks, {}, prePublishTimeoutMs) { ServerSocket() }.also {
             server = it
             it.start()
         }
@@ -330,6 +333,29 @@ class RtmpIngestServerTest {
     }
 
     @Test
+    fun `connection that stays silent before publish is closed`() {
+        startServer(prePublishTimeoutMs = 300)
+
+        val idle = handshake()
+
+        assertClosedByServer(idle)
+        assertEquals(listOf("listening"), callbacks.events.toList())
+    }
+
+    @Test
+    fun `publisher is not held to the timeout of waiting connections`() {
+        startServer(prePublishTimeoutMs = 300)
+        val camera = publish()
+        waitUntil("publish") { events() == listOf("start:live/stream") }
+
+        Thread.sleep(700)
+        camera.sendVideo(0)
+
+        waitUntil("video after a pause") { listener.videoPackets.size == 1 }
+        assertEquals(listOf("listening", "connected"), callbacks.events.toList())
+    }
+
+    @Test
     fun `stop closes connections that have not published`() {
         val server = startServer()
         val waiting = List(2) { handshake() }
@@ -367,7 +393,7 @@ class RtmpIngestServerTest {
                 closing.countDown()
             }
         }
-        val server = RtmpIngestServer(port, listener, callbacks, {}) { racing }.also {
+        val server = RtmpIngestServer(port, listener, callbacks, {}, 10_000) { racing }.also {
             server = it
             it.start()
         }
