@@ -11,7 +11,7 @@ import kotlin.math.*
 
 /**
  * Fetches OpenStreetMap raster tiles for the current location.
- * Caches the tile bitmap and only re-fetches when location changes significantly.
+ * Re-fetches only when the location changes significantly or tiles were missing.
  */
 class MapTileProvider {
 
@@ -31,19 +31,35 @@ class MapTileProvider {
         scope.launch {
             var request: MapRequest? = first
             while (request != null) {
-                val bitmap = try {
+                val map = try {
                     fetchTileWithMarker(request.latitude, request.longitude, request.zoom, request.showMarker)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to fetch map tile", e)
                     null
                 }
-                if (bitmap != null) _mapBitmap.value = bitmap
-                request = gate.finished(published = bitmap != null)
+                if (map != null) _mapBitmap.value = map.bitmap
+                request = when (val next = gate.finished(complete = map?.complete == true)) {
+                    is MapNext.Fetch -> next.request
+                    is MapNext.RetryAfter -> {
+                        retryLater(next)
+                        null
+                    }
+                    null -> null
+                }
             }
         }
     }
 
-    private fun fetchTileWithMarker(lat: Double, lng: Double, zoom: Int, showMarker: Boolean = true): Bitmap {
+    private fun retryLater(retry: MapNext.RetryAfter) {
+        scope.launch {
+            delay(retry.delayMs)
+            gate.retryDue(retry.ticket)?.let(::fetch)
+        }
+    }
+
+    private class ComposedMap(val bitmap: Bitmap, val complete: Boolean)
+
+    private fun fetchTileWithMarker(lat: Double, lng: Double, zoom: Int, showMarker: Boolean = true): ComposedMap {
         // Calculate tile coordinates
         val tileX = lngToTileX(lng, zoom)
         val tileY = latToTileY(lat, zoom)
@@ -52,6 +68,7 @@ class MapTileProvider {
         val combinedSize = 256 * 3
         val combined = Bitmap.createBitmap(combinedSize, combinedSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(combined)
+        var complete = true
 
         for (dy in -1..1) {
             for (dx in -1..1) {
@@ -62,6 +79,7 @@ class MapTileProvider {
                     canvas.drawBitmap(tile, ((dx + 1) * 256).toFloat(), ((dy + 1) * 256).toFloat(), null)
                     if (tile != combined) tile.recycle()
                 } catch (e: Exception) {
+                    complete = false
                     // Fill with gray if tile fails
                     val paint = Paint().apply { color = Color.LTGRAY }
                     canvas.drawRect(
@@ -88,7 +106,7 @@ class MapTileProvider {
         val cropped = Bitmap.createBitmap(combined, cropX, cropY, cropSize, cropSize)
         if (cropped != combined) combined.recycle()
 
-        return cropped
+        return ComposedMap(cropped, complete)
     }
 
     private fun fetchTile(x: Int, y: Int, zoom: Int): Bitmap {
