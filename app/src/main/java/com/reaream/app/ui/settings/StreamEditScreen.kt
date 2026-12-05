@@ -44,6 +44,7 @@ fun StreamEditScreen(
     var url by remember(stream) { mutableStateOf(stream.url) }
     var streamKey by remember(stream) { mutableStateOf(stream.streamKey) }
     var protocol by remember(stream) { mutableStateOf(stream.protocol) }
+    var authType by remember(stream) { mutableStateOf(stream.authType) }
     var videoBitrate by remember(stream) { mutableStateOf(stream.videoBitrate.toString()) }
     var audioBitrate by remember(stream) { mutableStateOf(stream.audioBitrate.toString()) }
     var resolution by remember(stream) { mutableStateOf(stream.resolution) }
@@ -117,7 +118,7 @@ fun StreamEditScreen(
                                     (autoReconnectDelaySeconds.toIntOrNull()
                                         ?: DEFAULT_AUTO_RECONNECT_DELAY_SECONDS)
                                         .clampAutoReconnectDelaySeconds(),
-                                authType = stream.authType,
+                                authType = authType,
                                 youtubeBroadcastTitle = stream.youtubeBroadcastTitle,
                                 youtubeBroadcastId = youtubeBroadcastId,
                                 youtubePrivacy = stream.youtubePrivacy,
@@ -157,6 +158,38 @@ fun StreamEditScreen(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
+
+            // Offered only on an account-linked stream; linking an account is done in the wizard.
+            if (stream.authType == AuthType.YOUTUBE_OAUTH) {
+                Text("YouTube 接続方法", style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = authType == AuthType.YOUTUBE_OAUTH,
+                        onClick = { authType = AuthType.YOUTUBE_OAUTH },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    ) {
+                        Text("アカウント連携")
+                    }
+                    SegmentedButton(
+                        selected = authType == AuthType.STREAM_KEY,
+                        onClick = {
+                            authType = AuthType.STREAM_KEY
+                            // An account-linked stream has no URL of its own to fall back on.
+                            if (url.isBlank()) url = YOUTUBE_RTMP_URL
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    ) {
+                        Text("ストリームキー")
+                    }
+                }
+                if (authType == AuthType.STREAM_KEY) {
+                    Text(
+                        text = "保存すると、下の URL とストリームキーで配信します。YouTube Studio のストリームキーを入力してください。アカウント連携に戻すには、ストリームを作り直します。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
 
             // Protocol selector
             Text("Protocol", style = MaterialTheme.typography.labelLarge)
@@ -429,7 +462,7 @@ fun StreamEditScreen(
             }
 
             // YouTube account section (OAuth streams only)
-            if (stream.authType == AuthType.YOUTUBE_OAUTH && youtubeAuthManager != null) {
+            if (authType == AuthType.YOUTUBE_OAUTH && youtubeAuthManager != null) {
                 HorizontalDivider()
                 Text("YouTubeアカウント", style = MaterialTheme.typography.labelLarge)
 
@@ -501,7 +534,7 @@ fun StreamEditScreen(
             }
 
             // YouTube Live settings (OAuth streams only)
-            if (stream.authType == AuthType.YOUTUBE_OAUTH) {
+            if (authType == AuthType.YOUTUBE_OAUTH) {
                 HorizontalDivider()
 
                 Text("YouTube Live 設定", style = MaterialTheme.typography.labelLarge)
