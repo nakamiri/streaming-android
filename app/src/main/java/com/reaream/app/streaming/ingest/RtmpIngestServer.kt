@@ -104,7 +104,8 @@ class RtmpIngestServer(
                 listener = SessionScopedListener(sessionId),
                 log = log,
             ).run()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Errors too: left uncaught on this thread they would end the whole app, not just this connection.
             if (activeSessionId.get() == sessionId) {
                 error = e.message ?: e.javaClass.simpleName
                 log("session error: $error")

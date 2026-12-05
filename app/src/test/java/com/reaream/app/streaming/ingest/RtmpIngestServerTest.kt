@@ -15,6 +15,7 @@ class RtmpIngestServerTest {
 
     private class RecordingCallbacks : RtmpIngestServer.Callbacks {
         val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val disconnectErrors: MutableList<String?> = Collections.synchronizedList(mutableListOf())
 
         override fun onListening(port: Int) {
             events += "listening"
@@ -25,6 +26,7 @@ class RtmpIngestServerTest {
         }
 
         override fun onClientDisconnected(remoteAddress: String, error: String?) {
+            disconnectErrors += error
             events += "disconnected"
         }
 
@@ -52,8 +54,8 @@ class RtmpIngestServerTest {
         server?.stop()
     }
 
-    private fun startServer(): RtmpIngestServer =
-        RtmpIngestServer(port, listener, callbacks).also {
+    private fun startServer(publishListener: RtmpPublishListener = listener): RtmpIngestServer =
+        RtmpIngestServer(port, publishListener, callbacks).also {
             server = it
             it.start()
         }
@@ -187,5 +189,30 @@ class RtmpIngestServerTest {
         camera.send(RtmpPublisherScript().connectAndPublish().bytes())
 
         waitUntil("camera publish") { events() == listOf("start:live/stream") }
+    }
+
+    @Test
+    fun `error thrown while handling a publisher ends that connection instead of the app`() {
+        val escaped = Collections.synchronizedList(mutableListOf<Throwable>())
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, error -> escaped += error }
+        try {
+            startServer(
+                object : RtmpPublishListener {
+                    override fun onPublishStart(app: String, streamName: String) {
+                        throw OutOfMemoryError("simulated")
+                    }
+                },
+            )
+            val camera = connect()
+            camera.send(RtmpPublisherScript().connectAndPublish().bytes())
+
+            waitUntil("disconnect") { callbacks.events.contains("disconnected") }
+            assertEquals(listOf<String?>("simulated"), callbacks.disconnectErrors.toList())
+            Thread.sleep(100)
+            assertEquals(emptyList<Throwable>(), escaped.toList())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        }
     }
 }
