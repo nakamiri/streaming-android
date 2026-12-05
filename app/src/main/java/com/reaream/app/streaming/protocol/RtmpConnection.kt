@@ -22,6 +22,7 @@ class RtmpConnection(
     private var videoWidth: Int = 1920,
     private var videoHeight: Int = 1080,
     private val sampleRate: Int = 44100,
+    private val stereo: Boolean = false,
 ) : StreamConnection {
 
     private var rtmpClient: RtmpClient? = null
@@ -79,7 +80,7 @@ class RtmpConnection(
             })
 
             client.setVideoResolution(videoWidth, videoHeight)
-            client.setAudioInfo(sampleRate, isStereo = false)
+            client.setAudioInfo(sampleRate, isStereo = stereo)
 
             rtmpClient = client
             videoInfoSent = false

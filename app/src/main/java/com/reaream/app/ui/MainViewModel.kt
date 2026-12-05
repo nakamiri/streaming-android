@@ -37,7 +37,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         streamingEngine.onAudioData(data, timestamp, inputLevel, outputLevel)
     }
 
-    /** Receives RTMP from an external camera (e.g. DJI Osmo Action 4 on the phone's hotspot). */
+    /** Receives RTMP from any device that can publish it (action cam, another app) on the phone's hotspot or Wi-Fi. */
     private val rtmpIngest = RtmpIngestController(
         videoSink = object : IngestVideoSink {
             override fun acquireIngestSurface(width: Int, height: Int) =
@@ -303,6 +303,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val context = getApplication<Application>()
+
+        // Stereo whenever RTMP receive may feed the audio, so a stereo source stays stereo and
+        // switching the audio source mid-stream keeps one channel layout. Otherwise mono.
+        val receiving = settings.value.camera.videoSource == VideoSourceMode.RTMP_RECEIVE ||
+            settings.value.audio.inputMode == AudioInputMode.RTMP_RECEIVE
+        val audioChannels = if (receiving) 2 else 1
+        audioCapture.outputChannels = audioChannels
+        streamingEngine.audioChannelCount = audioChannels
 
         // Start audio capture
         audioCapture.isMuted = settings.value.audio.muted

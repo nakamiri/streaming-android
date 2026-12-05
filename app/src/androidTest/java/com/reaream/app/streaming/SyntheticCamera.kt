@@ -11,9 +11,12 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Stands in for the Osmo Action 4: encodes a bright test picture (H.264) and a tone (AAC)
+ * Stands in for an external RTMP source such as an action cam: encodes a bright test picture (H.264) and a tone (AAC)
  * with the device's MediaCodec encoders, then publishes them in real time over RTMP with
  * the same client library the app uses for YouTube.
+ *
+ * Audio is stereo: a loud tone on the left and a quiet one on the right, so a receiver
+ * that merged or swapped the channels can be told apart.
  */
 class SyntheticCamera(
     private val width: Int = 640,
@@ -21,6 +24,8 @@ class SyntheticCamera(
     private val fps: Int = 30,
     private val durationSeconds: Int = 5,
 ) {
+    private val channels = 2
+
     class Sample(val data: ByteArray, val ptsUs: Long, val flags: Int)
 
     private lateinit var videoConfig: ByteArray
@@ -40,7 +45,7 @@ class SyntheticCamera(
      * [whileSending] runs between samples (for sampling state during the stream).
      */
     fun publish(url: String, whileSending: () -> Unit = {}) {
-        val connection = RtmpConnection(url, width, height, SAMPLE_RATE)
+        val connection = RtmpConnection(url, width, height, SAMPLE_RATE, stereo = true)
         runBlocking { connection.connect() }
         try {
             check(connection.sendVideo(videoConfig, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)) {
@@ -145,10 +150,10 @@ class SyntheticCamera(
     }
 
     private fun encodeAudio() {
-        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 1).apply {
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, channels).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, AAC_FRAME_SAMPLES * 2)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, AAC_FRAME_SAMPLES * 2 * channels)
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -170,13 +175,16 @@ class SyntheticCamera(
                         } else {
                             val buffer = codec.getInputBuffer(index)!!
                             buffer.clear()
-                            val count = minOf(AAC_FRAME_SAMPLES, totalSamples - written, buffer.remaining() / 2)
+                            val count = minOf(AAC_FRAME_SAMPLES, totalSamples - written, buffer.remaining() / (2 * channels))
                             for (i in 0 until count) {
-                                val s = (sin(2 * PI * TONE_HZ * (written + i) / SAMPLE_RATE) * TONE_AMPLITUDE).roundToInt()
-                                buffer.put((s and 0xFF).toByte())
-                                buffer.put((s shr 8).toByte())
+                                val wave = sin(2 * PI * TONE_HZ * (written + i) / SAMPLE_RATE)
+                                for (amplitude in listOf(TONE_AMPLITUDE, RIGHT_TONE_AMPLITUDE)) {
+                                    val s = (wave * amplitude).roundToInt()
+                                    buffer.put((s and 0xFF).toByte())
+                                    buffer.put((s shr 8).toByte())
+                                }
                             }
-                            codec.queueInputBuffer(index, 0, count * 2, ptsUs, 0)
+                            codec.queueInputBuffer(index, 0, count * 2 * channels, ptsUs, 0)
                             written += count
                         }
                     }
@@ -218,7 +226,9 @@ class SyntheticCamera(
         const val SAMPLE_RATE = 44_100
         const val AAC_FRAME_SAMPLES = 1024
         const val TONE_HZ = 1000.0
-        /** Half of full scale: RMS about 0.35. */
+        /** Left channel, half of full scale: RMS about 0.35. */
         const val TONE_AMPLITUDE = 16_384.0
+        /** Right channel, an eighth of full scale: RMS about 0.09. */
+        const val RIGHT_TONE_AMPLITUDE = 4_096.0
     }
 }

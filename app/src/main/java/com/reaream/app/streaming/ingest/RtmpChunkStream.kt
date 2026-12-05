@@ -199,7 +199,7 @@ class RtmpChunkReader(private val input: InputStream) {
     companion object {
         const val DEFAULT_CHUNK_SIZE = 128
         const val MAX_CHUNK_SIZE = 0x7FFFFFFF
-        /** Larger than any camera key frame we expect; the decoder input buffer is 4 MiB. */
+        /** Larger than any source key frame we expect; the decoder input buffer is 4 MiB. */
         const val MAX_MESSAGE_SIZE = 8 * 1024 * 1024
         const val MAX_PENDING_BYTES = 32L * 1024 * 1024
         private const val EXTENDED_TIMESTAMP_MARKER = 0xFFFFFFL

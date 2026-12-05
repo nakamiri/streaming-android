@@ -32,6 +32,18 @@ class AudioCapture(
     @Volatile
     var toneFrequencyHz: Int = DEFAULT_TONE_FREQUENCY_HZ
 
+    /**
+     * Channels of the PCM handed to [onAudioData]: 1 or 2. Set before [start] and keep it
+     * for the whole stream (the encoder's channel count follows it). Microphone and test
+     * tone are mono and get copied to both channels; RTMP receive keeps the source's stereo.
+     */
+    @Volatile
+    var outputChannels: Int = 1
+        set(value) {
+            require(value == 1 || value == 2) { "Unsupported channel count $value" }
+            field = value
+        }
+
     // RTMP_RECEIVE mode: PCM is pushed from the ingest decoder, silence fills gaps.
     private val externalFeed = ExternalPcmFeed(
         sampleRate = SAMPLE_RATE,
@@ -104,10 +116,15 @@ class AudioCapture(
                     val timestampUs = framesCaptured * MICROS_PER_SECOND / SAMPLE_RATE
                     val inputLevel = calculatePcm16Level(buffer, frameAlignedRead)
                     if (isMuted) {
-                        onAudioData(ByteArray(frameAlignedRead), timestampUs, inputLevel, 0f)
+                        onAudioData(ByteArray(frameAlignedRead * outputChannels), timestampUs, inputLevel, 0f)
                     } else {
                         val output = applyGain(buffer, frameAlignedRead, gain)
-                        onAudioData(output, timestampUs, inputLevel, calculatePcm16Level(output, frameAlignedRead))
+                        onAudioData(
+                            toOutputChannels(output),
+                            timestampUs,
+                            inputLevel,
+                            calculatePcm16Level(output, frameAlignedRead),
+                        )
                     }
                     framesCaptured += frameAlignedRead / BYTES_PER_FRAME
                 } else if (read < 0 && read != AudioRecord.ERROR_INVALID_OPERATION) {
@@ -121,7 +138,7 @@ class AudioCapture(
     }
 
     /**
-     * Feeds 44.1 kHz mono PCM16 received over RTMP. Ignored unless capture is running in
+     * Feeds 44.1 kHz stereo PCM16 received over RTMP. Ignored unless capture is running in
      * [AudioInputMode.RTMP_RECEIVE] mode.
      */
     fun pushExternalPcm(pcm: ByteArray) {
@@ -129,7 +146,7 @@ class AudioCapture(
     }
 
     private fun startExternalCapture() {
-        externalFeed.start()
+        externalFeed.start(outputChannels)
         captureJob = scope.launch {
             while (isActive) {
                 delay(EXTERNAL_SILENCE_CHECK_MS)
@@ -171,12 +188,15 @@ class AudioCapture(
                 val inputLevel = calculatePcm16Level(generated.pcm, generated.pcm.size)
                 val pcm = if (isMuted) ByteArray(chunkSize) else generated.pcm
                 val outputLevel = if (isMuted) 0f else inputLevel
-                onAudioData(pcm, timestampUs, inputLevel, outputLevel)
+                onAudioData(toOutputChannels(pcm), timestampUs, inputLevel, outputLevel)
                 framesCaptured += chunkSize / BYTES_PER_FRAME
                 delay((chunkSize / BYTES_PER_FRAME) * MILLIS_PER_SECOND / SAMPLE_RATE)
             }
         }
     }
+
+    private fun toOutputChannels(mono: ByteArray): ByteArray =
+        if (outputChannels == 2) monoToStereoPcm16(mono, mono.size) else mono
 
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(

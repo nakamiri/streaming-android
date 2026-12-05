@@ -149,6 +149,9 @@ class RtmpReceiveRestreamTest {
         engine.glPipeline.setExternalSourceMode(true)
         ingest.start(receivePort, decodeVideo = true, decodeAudio = true)
         audioCapture.inputMode = AudioInputMode.RTMP_RECEIVE
+        // As MainViewModel does in receive mode: stereo end to end.
+        audioCapture.outputChannels = 2
+        engine.audioChannelCount = 2
         assertTrue(audioCapture.start(context))
         engine.startStreaming(
             StreamConfig(
@@ -169,7 +172,7 @@ class RtmpReceiveRestreamTest {
         assertEquals(listOf("live/restream"), synchronized(recorder) { recorder.published.toList() })
 
         var receivingSeen = false
-        camera.publish("rtmp://127.0.0.1:$receivePort/live/osmo") {
+        camera.publish("rtmp://127.0.0.1:$receivePort/live/stream") {
             val status = ingest.status.value
             if (status.phase == RtmpIngestStatus.Phase.RECEIVING && status.videoDescription != null) {
                 receivingSeen = true
@@ -197,9 +200,10 @@ class RtmpReceiveRestreamTest {
             assertTrue("video timestamp went back: $a -> $b", b >= a)
         }
 
-        // Outgoing audio: AAC 44.1 kHz with the camera's tone in it, not only filled silence.
+        // Outgoing audio: AAC 44.1 kHz stereo with the camera's tone in it, not only filled silence.
         val audioConfig = checkNotNull(recorder.audioConfig()) { "no AAC config sent" }
         assertEquals(44_100, audioConfig.sampleRate)
+        assertEquals(2, audioConfig.channelCount)
         val audioFrames = recorder.audioFrames()
         assertTrue("only ${audioFrames.size} audio frames", audioFrames.size >= 150)
         audioFrames.map { it.second }.zipWithNext().forEach { (a, b) ->
@@ -211,9 +215,14 @@ class RtmpReceiveRestreamTest {
         val bright = lumas.count { it > camera.pictureLuma * 0.6 }
         assertTrue("only $bright of ${lumas.size} decoded frames show the camera picture: $lumas", bright >= 30)
 
+        // Left and right stay apart: loud tone left, quiet tone right (merged would be equal).
         val levels = decodeAudioRms(audioConfig, audioFrames)
-        val loud = levels.count { it > 0.15 }
-        assertTrue("only $loud of ${levels.size} audio frames carry the camera tone", loud >= 80)
+        val stereoTone = levels.count { (left, right) -> left > 0.2 && right > 0.04 && right < 0.15 }
+        assertTrue(
+            "only $stereoTone of ${levels.size} audio frames carry the camera's stereo tone: " +
+                levels.take(40).joinToString { (l, r) -> "%.2f/%.2f".format(l, r) },
+            stereoTone >= 80,
+        )
     }
 
     /** Average luma of each decoded output frame. */
@@ -246,11 +255,11 @@ class RtmpReceiveRestreamTest {
         return lumas
     }
 
-    /** RMS level (0..1) of each decoded AAC frame. */
+    /** RMS level (0..1) of the left and right channel of each decoded AAC frame. */
     private fun decodeAudioRms(
         config: FlvAudioPacket.AacConfig,
         frames: List<Pair<FlvAudioPacket, Long>>,
-    ): List<Double> {
+    ): List<Pair<Double, Double>> {
         val format = MediaFormat.createAudioFormat(
             MediaFormat.MIMETYPE_AUDIO_AAC,
             config.sampleRate,
@@ -259,20 +268,23 @@ class RtmpReceiveRestreamTest {
             setByteBuffer("csd-0", ByteBuffer.wrap(config.audioSpecificConfig))
         }
         val inputs = frames.map { (packet, ts) -> (packet as FlvAudioPacket.AacFrame).data to ts * 1000L }
-        val levels = mutableListOf<Double>()
+        val levels = mutableListOf<Pair<Double, Double>>()
         runDecoder(format, inputs) { codec, index, info ->
             val pcm = codec.getOutputBuffer(index)!!.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             pcm.position(info.offset)
             pcm.limit(info.offset + info.size)
             val samples = pcm.asShortBuffer()
-            if (samples.remaining() > 0) {
-                var sum = 0.0
-                val n = samples.remaining()
-                while (samples.hasRemaining()) {
-                    val s = samples.get() / 32768.0
-                    sum += s * s
+            val frameCount = samples.remaining() / 2
+            if (frameCount > 0) {
+                var left = 0.0
+                var right = 0.0
+                repeat(frameCount) {
+                    val l = samples.get() / 32768.0
+                    val r = samples.get() / 32768.0
+                    left += l * l
+                    right += r * r
                 }
-                levels += sqrt(sum / n)
+                levels += sqrt(left / frameCount) to sqrt(right / frameCount)
             }
         }
         return levels

@@ -15,7 +15,7 @@ interface RtmpIngestServerHandle {
 /**
  * Listens for RTMP publishers on [port] and runs one [RtmpServerSession] at a time.
  *
- * A new connection replaces the current one, so a camera that reconnects after a
+ * A new connection replaces the current one, so a source that reconnects after a
  * Wi-Fi drop is accepted immediately instead of waiting for the old socket to time out.
  * Events from replaced sessions are not forwarded.
  */

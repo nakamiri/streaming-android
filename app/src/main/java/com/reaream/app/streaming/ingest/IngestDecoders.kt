@@ -246,14 +246,14 @@ internal class IngestVideoDecoder private constructor(
     }
 }
 
-/** Decodes AAC and hands 44.1 kHz mono PCM to [onPcm]. */
+/** Decodes AAC and hands 44.1 kHz stereo PCM (mono sources copied to both channels) to [onPcm]. */
 internal class IngestAudioDecoder private constructor(
     codec: MediaCodec,
     val config: FlvAudioPacket.AacConfig,
     private val onPcm: (ByteArray) -> Unit,
 ) : QueuedDecoder("RtmpAudio", codec, requireKeyFrame = false) {
 
-    private val resampler = PcmMonoResampler()
+    private val resampler = PcmResampler(targetChannels = 2)
     @Volatile private var sampleRate = config.sampleRate
     @Volatile private var channelCount = config.channelCount
     private var scratch = ByteArray(0)

@@ -41,9 +41,9 @@ data class RtmpIngestStatus(
 
 /**
  * Glue between the RTMP server, the MediaCodec decoders and the existing streaming
- * pipeline. Video is rendered into [videoSink]; audio PCM (44.1 kHz mono) goes to [onPcm].
+ * pipeline. Video is rendered into [videoSink]; audio PCM (44.1 kHz stereo) goes to [onPcm].
  *
- * While no video arrives (camera not connected yet, Wi-Fi hiccup) the last picture is
+ * While no video arrives (source not connected yet, Wi-Fi hiccup) the last picture is
  * re-rendered at a low rate so the outgoing YouTube stream does not stall.
  */
 class RtmpIngestController internal constructor(
@@ -174,7 +174,7 @@ class RtmpIngestController internal constructor(
                 videoDescription = null,
                 audioDescription = null,
                 receivedFps = 0,
-                error = error?.let { message -> "カメラとの接続が切れました: $message" },
+                error = error?.let { message -> "配信元との接続が切れました: $message" },
             )
         }
     }

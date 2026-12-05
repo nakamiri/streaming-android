@@ -6,8 +6,8 @@ import org.junit.Test
 class IngestSupportTest {
 
     @Test
-    fun `resampler averages stereo channels at the same rate`() {
-        val resampler = PcmMonoResampler(targetSampleRate = 44_100)
+    fun `mono resampler averages stereo channels at the same rate`() {
+        val resampler = PcmResampler(targetSampleRate = 44_100, targetChannels = 1)
         val stereo = pcm16(1000, 3000, -2000, -4000, 500, 1500)
 
         val first = resampler.convert(stereo, stereo.size, 44_100, 2)
@@ -19,14 +19,62 @@ class IngestSupportTest {
     }
 
     @Test
+    fun `stereo resampler keeps left and right apart`() {
+        val resampler = PcmResampler(targetSampleRate = 44_100, targetChannels = 2)
+        val stereo = pcm16(1000, 3000, -2000, -4000, 500, 1500)
+
+        val first = resampler.convert(stereo, stereo.size, 44_100, 2)
+        val second = resampler.convert(pcm16(0, 0), 4, 44_100, 2)
+
+        assertArrayEquals(shortArrayOf(1000, 3000, -2000, -4000), toShorts(first))
+        assertArrayEquals(shortArrayOf(500, 1500), toShorts(second))
+    }
+
+    @Test
+    fun `stereo resampler copies a mono source to both channels`() {
+        val resampler = PcmResampler(targetSampleRate = 44_100, targetChannels = 2)
+
+        val out = resampler.convert(pcm16(100, -200, 300), 6, 44_100, 1)
+
+        assertArrayEquals(shortArrayOf(100, 100, -200, -200), toShorts(out))
+    }
+
+    @Test
+    fun `stereo resampler keeps the first two of more channels`() {
+        val resampler = PcmResampler(targetSampleRate = 44_100, targetChannels = 2)
+        val sixChannels = pcm16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+
+        val out = resampler.convert(sixChannels, sixChannels.size, 44_100, 6)
+
+        assertArrayEquals(shortArrayOf(1, 2), toShorts(out))
+    }
+
+    @Test
     fun `resampler converts 48k to about 44_1k across buffers`() {
-        val resampler = PcmMonoResampler(targetSampleRate = 44_100)
+        val resampler = PcmResampler(targetSampleRate = 44_100, targetChannels = 1)
         val buffer = pcm16(*IntArray(4800) { 100 })
         var outputSamples = 0
         repeat(10) { outputSamples += resampler.convert(buffer, buffer.size, 48_000, 1).size / 2 }
 
         // 48000 input samples -> 44100 output samples (+/- interpolation edge)
         assertTrue("got $outputSamples", outputSamples in 44_098..44_102)
+    }
+
+    @Test
+    fun `stereo resampler converts 48k stereo to 44_1k stereo frames`() {
+        val resampler = PcmResampler(targetSampleRate = 44_100, targetChannels = 2)
+        val buffer = pcm16(*IntArray(9600) { if (it % 2 == 0) 100 else -100 })
+        var frames = 0
+        var last = ShortArray(0)
+        repeat(10) {
+            val out = resampler.convert(buffer, buffer.size, 48_000, 2)
+            frames += out.size / 4
+            last = toShorts(out)
+        }
+
+        assertTrue("got $frames", frames in 44_098..44_102)
+        assertEquals(100.toShort(), last[last.size - 2])
+        assertEquals((-100).toShort(), last[last.size - 1])
     }
 
     @Test
@@ -69,8 +117,8 @@ class IngestSupportTest {
     }
 
     @Test
-    fun `receive URL uses live app and osmo key`() {
-        assertEquals("rtmp://192.168.43.1:1935/live/osmo", IngestAddresses.buildUrl("192.168.43.1", 1935))
+    fun `receive URL uses live app and default stream key`() {
+        assertEquals("rtmp://192.168.43.1:1935/live/stream", IngestAddresses.buildUrl("192.168.43.1", 1935))
         assertEquals(IngestAddresses.MIN_PORT, IngestAddresses.clampPort(80))
     }
 

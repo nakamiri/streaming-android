@@ -38,7 +38,7 @@ internal class RtmpPublisherScript(includeHandshake: Boolean = true) {
     }
 
     /** connect, createStream and publish for rtmp://host/live/[streamName]. */
-    fun connectAndPublish(streamName: String = "osmo"): RtmpPublisherScript {
+    fun connectAndPublish(streamName: String = "stream"): RtmpPublisherScript {
         command(3, 0, "connect", 1.0, mapOf("app" to "live", "type" to "nonprivate"))
         command(3, 0, "createStream", 2.0, null)
         command(8, 1, "publish", 3.0, null, streamName, "live")

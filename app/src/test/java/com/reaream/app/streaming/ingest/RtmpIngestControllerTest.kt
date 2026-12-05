@@ -138,7 +138,7 @@ class RtmpIngestControllerTest {
 
     private fun publish() {
         controller.onClientConnected("192.168.43.20")
-        controller.onPublishStart("live", "osmo")
+        controller.onPublishStart("live", "stream")
     }
 
     private fun tickOneSecond() = repeat(10) { controller.tick() }
@@ -152,7 +152,7 @@ class RtmpIngestControllerTest {
         controller.start(1935, decodeVideo = true, decodeAudio = true)
 
         assertEquals(Phase.WAITING, status.phase)
-        assertEquals(listOf("rtmp://192.168.43.1:1935/live/osmo"), status.urls)
+        assertEquals(listOf("rtmp://192.168.43.1:1935/live/stream"), status.urls)
         assertTrue(servers.single().started)
         assertTrue(controller.isRunning)
     }
@@ -165,9 +165,9 @@ class RtmpIngestControllerTest {
         assertEquals(Phase.CONNECTED, status.phase)
         assertEquals("192.168.43.20", status.clientAddress)
 
-        controller.onPublishStart("live", "osmo")
+        controller.onPublishStart("live", "stream")
         assertEquals(Phase.RECEIVING, status.phase)
-        assertEquals("live/osmo", status.streamName)
+        assertEquals("live/stream", status.streamName)
 
         controller.onVideo(h264, 0)
         controller.onVideo(frame(cts = 40), 33)
@@ -289,7 +289,7 @@ class RtmpIngestControllerTest {
         assertTrue(servers[1].started)
         assertTrue(factory.video.single().released)
         assertEquals(Phase.WAITING, status.phase)
-        assertEquals(listOf("rtmp://192.168.43.1:1940/live/osmo"), status.urls)
+        assertEquals(listOf("rtmp://192.168.43.1:1940/live/stream"), status.urls)
     }
 
     @Test

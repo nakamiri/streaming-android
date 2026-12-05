@@ -63,7 +63,19 @@ class StreamingEngine {
     private var videoOutputJob: Job? = null
     private var statsJob: Job? = null
     private var reconnectJob: Job? = null
-    private val pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES)
+    private var pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES)
+
+    /**
+     * Channels of the PCM passed to [onAudioData] and of the outgoing AAC (1 or 2).
+     * Read when a stream starts; set it to match AudioCapture.outputChannels first.
+     */
+    @Volatile
+    var audioChannelCount: Int = 1
+        set(value) {
+            require(value == 1 || value == 2) { "Unsupported channel count $value" }
+            field = value
+        }
+    private var sessionAudioChannels = 1
     private var latestVideoCodecConfig: ByteArray? = null
 
     private var startTimeNanos: Long = 0L
@@ -112,6 +124,8 @@ class StreamingEngine {
 
         val session = sessionVersion.incrementAndGet()
         currentConfig = config
+        sessionAudioChannels = audioChannelCount
+        pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES * sessionAudioChannels)
         configuredBitrateKbps = config.videoBitrate
         currentAdaptiveBitrateKbps = 0
         thermalMitigationEnabled = false
@@ -501,7 +515,7 @@ class StreamingEngine {
     }
 
     private fun setupAudioEncoder(config: StreamConfig) {
-        val audioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 1).apply {
+        val audioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, sessionAudioChannels).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, config.audioBitrate * 1000)
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
         }
@@ -534,6 +548,7 @@ class StreamingEngine {
                 videoWidth = config.resolution.width,
                 videoHeight = config.resolution.height,
                 sampleRate = 44100,
+                stereo = sessionAudioChannels == 2,
             )
             StreamProtocol.SRT -> SrtConnection(url, config.srtLatency)
             StreamProtocol.RIST -> throw UnsupportedOperationException("RIST 配信はまだ実装されていません。")

@@ -11,10 +11,10 @@ class RtmpServerSessionTest {
     fun `publisher session delivers metadata, video and audio then stops on disconnect`() {
         val client = RtmpPublisherScript()
         client.command(3, 0, "connect", 1.0, mapOf("app" to "live", "type" to "nonprivate"))
-        client.command(3, 0, "releaseStream", 2.0, null, "osmo")
-        client.command(3, 0, "FCPublish", 3.0, null, "osmo")
+        client.command(3, 0, "releaseStream", 2.0, null, "stream")
+        client.command(3, 0, "FCPublish", 3.0, null, "stream")
         client.command(3, 0, "createStream", 4.0, null)
-        client.command(8, 1, "publish", 5.0, null, "osmo", "live")
+        client.command(8, 1, "publish", 5.0, null, "stream", "live")
         client.data(
             "@setDataFrame",
             "onMetaData",
@@ -29,7 +29,7 @@ class RtmpServerSessionTest {
         val serverOutput = ByteArrayOutputStream()
         RtmpServerSession(ByteArrayInputStream(client.bytes()), serverOutput, listener).run()
 
-        assertEquals(listOf("start:live/osmo", "metadata", "stop"), listener.events)
+        assertEquals(listOf("start:live/stream", "metadata", "stop"), listener.events)
         assertEquals(1920, listener.metadata?.width)
 
         assertEquals(2, listener.videoPackets.size)
@@ -74,7 +74,7 @@ class RtmpServerSessionTest {
         val client = RtmpPublisherScript()
         client.command(3, 0, "connect", 1.0, mapOf("app" to "live"))
         client.command(3, 0, "createStream", 2.0, null)
-        client.command(8, 1, "publish", 3.0, null, "osmo", "live")
+        client.command(8, 1, "publish", 3.0, null, "stream", "live")
         val tag1 = flvTag(RtmpMessageType.AUDIO, 100, byteArrayOf(0xAF.toByte(), 0x01, 1))
         val tag2 = flvTag(RtmpMessageType.AUDIO, 123, byteArrayOf(0xAF.toByte(), 0x01, 2))
         client.media(RtmpMessageType.AGGREGATE, 5000, tag1 + tag2)

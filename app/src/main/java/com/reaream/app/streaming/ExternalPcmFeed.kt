@@ -3,10 +3,11 @@ package com.reaream.app.streaming
 import com.reaream.app.streaming.ingest.ExternalAudioPacer
 
 /**
- * Audio input for RTMP receive mode: mono PCM16 pushed from the ingest decoder, paced
- * against the wall clock so the outgoing stream keeps a steady audio track.
+ * Audio input for RTMP receive mode: 44.1 kHz stereo PCM16 pushed from the ingest decoder,
+ * paced against the wall clock so the outgoing stream keeps a steady audio track. Emitted
+ * as stereo, or downmixed to mono when the outgoing stream is mono.
  *
- * Timestamps count emitted samples. When the camera's audio stalls, [fillSilence] adds
+ * Timestamps count emitted samples. When the source's audio stalls, [fillSilence] adds
  * silence so the stream doesn't fall behind; input that runs too far ahead is dropped.
  * Mute and gain apply to everything emitted, like the microphone path.
  */
@@ -23,12 +24,16 @@ internal class ExternalPcmFeed(
     private var active = false
     private var framesEmitted = 0L
     private var startNs = 0L
+    private var outputChannels = 2
 
     val isActive: Boolean
         get() = synchronized(lock) { active }
 
-    fun start() {
+    /** [outputChannels]: 2 keeps the input's stereo, 1 downmixes. */
+    fun start(outputChannels: Int = 2) {
+        require(outputChannels == 1 || outputChannels == 2) { "Unsupported channel count $outputChannels" }
         synchronized(lock) {
+            this.outputChannels = outputChannels
             active = true
             framesEmitted = 0L
             startNs = nanoTime()
@@ -42,12 +47,17 @@ internal class ExternalPcmFeed(
     }
 
     fun push(pcm: ByteArray) {
-        val size = pcm.size - (pcm.size % BYTES_PER_FRAME)
+        val size = pcm.size - (pcm.size % INPUT_BYTES_PER_FRAME)
         if (size <= 0) return
         synchronized(lock) {
             if (!active) return
             if (pacer.shouldDrop(nanoTime() - startNs, framesEmitted)) return
-            emitLocked(pcm, size)
+            if (outputChannels == 2) {
+                emitLocked(pcm, size)
+            } else {
+                val mono = stereoToMonoPcm16(pcm, size)
+                emitLocked(mono, mono.size)
+            }
         }
     }
 
@@ -57,7 +67,7 @@ internal class ExternalPcmFeed(
             if (!active) return
             val frames = pacer.silenceFramesNeeded(nanoTime() - startNs, framesEmitted)
             if (frames > 0) {
-                val bytes = (frames.coerceAtMost(maxSilenceFrames) * BYTES_PER_FRAME).toInt()
+                val bytes = (frames.coerceAtMost(maxSilenceFrames) * 2 * outputChannels).toInt()
                 emitLocked(ByteArray(bytes), bytes)
             }
         }
@@ -72,11 +82,11 @@ internal class ExternalPcmFeed(
             val output = applyGain(pcm, size, gain())
             onAudioData(output, timestampUs, inputLevel, calculatePcm16Level(output, size))
         }
-        framesEmitted += size / BYTES_PER_FRAME
+        framesEmitted += size / (2 * outputChannels)
     }
 
     private companion object {
-        const val BYTES_PER_FRAME = 2
+        const val INPUT_BYTES_PER_FRAME = 4
         const val MICROS_PER_SECOND = 1_000_000L
     }
 }

@@ -35,13 +35,18 @@ class ExternalPcmFeedTest {
         nowNs += ms * 1_000_000L
     }
 
-    /** [frames] mono samples of a constant value. */
-    private fun pcm(frames: Int, sample: Int = 1000): ByteArray = ByteArray(frames * 2).also {
+    /** [frames] stereo frames, as the ingest decoder delivers them. */
+    private fun stereo(frames: Int, left: Int, right: Int): ByteArray = ByteArray(frames * 4).also {
         for (i in 0 until frames) {
-            it[i * 2] = (sample and 0xFF).toByte()
-            it[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
+            it[i * 4] = (left and 0xFF).toByte()
+            it[i * 4 + 1] = ((left shr 8) and 0xFF).toByte()
+            it[i * 4 + 2] = (right and 0xFF).toByte()
+            it[i * 4 + 3] = ((right shr 8) and 0xFF).toByte()
         }
     }
+
+    /** [frames] stereo frames with the same value on both channels. */
+    private fun pcm(frames: Int, sample: Int = 1000): ByteArray = stereo(frames, sample, sample)
 
     private fun sample(bytes: ByteArray, index: Int): Int =
         ((bytes[index * 2 + 1].toInt() shl 8) or (bytes[index * 2].toInt() and 0xFF)).toShort().toInt()
@@ -71,14 +76,14 @@ class ExternalPcmFeedTest {
     }
 
     @Test
-    fun `odd trailing byte is dropped and empty input emits nothing`() {
+    fun `partial trailing frame is dropped and empty input emits nothing`() {
         feed.start()
 
-        feed.push(pcm(441) + byteArrayOf(7))
-        feed.push(byteArrayOf(1))
+        feed.push(pcm(441) + byteArrayOf(7, 8, 9))
+        feed.push(byteArrayOf(1, 2, 3))
         feed.push(ByteArray(0))
 
-        assertEquals(882, emitted.single().pcm.size)
+        assertEquals(441 * 4, emitted.single().pcm.size)
     }
 
     @Test
@@ -109,7 +114,7 @@ class ExternalPcmFeedTest {
         assertTrue(silence.pcm.all { it == 0.toByte() })
         assertEquals(100_000L, silence.timestampUs)
         // Catches up to 100 ms behind real time: 410 - 100 - 100 = 210 ms.
-        assertEquals(9_261 * 2, silence.pcm.size)
+        assertEquals(9_261 * 4, silence.pcm.size)
         assertEquals(0f, silence.inputLevel)
 
         feed.push(pcm(441))
@@ -124,7 +129,7 @@ class ExternalPcmFeedTest {
         feed.fillSilence()
         feed.fillSilence()
 
-        assertEquals(listOf(sampleRate * 2, sampleRate * 2), emitted.map { it.pcm.size })
+        assertEquals(listOf(sampleRate * 4, sampleRate * 4), emitted.map { it.pcm.size })
         assertEquals(1_000_000L, emitted[1].timestampUs)
     }
 
@@ -165,7 +170,7 @@ class ExternalPcmFeedTest {
 
         val e = emitted.single()
         assertEquals(8_000, sample(e.pcm, 0))
-        assertEquals(8_000, sample(e.pcm, 440))
+        assertEquals(8_000, sample(e.pcm, 881))
         assertEquals(e.inputLevel / 2, e.outputLevel, 0.001f)
     }
 
@@ -180,6 +185,42 @@ class ExternalPcmFeedTest {
 
         assertArrayEquals(copy, input)
         assertEquals(2_000, sample(emitted.single().pcm, 0))
+    }
+
+    @Test
+    fun `stereo input keeps its channels apart`() {
+        feed.start(outputChannels = 2)
+
+        feed.push(stereo(10, left = 1_000, right = -3_000))
+
+        val e = emitted.single()
+        assertEquals(40, e.pcm.size)
+        assertEquals(1_000, sample(e.pcm, 0))
+        assertEquals(-3_000, sample(e.pcm, 1))
+        assertEquals(1_000, sample(e.pcm, 18))
+        assertEquals(-3_000, sample(e.pcm, 19))
+    }
+
+    @Test
+    fun `mono output downmixes and keeps the same timeline`() {
+        feed.start(outputChannels = 1)
+
+        feed.push(stereo(441, left = 1_000, right = 3_000))
+        feed.push(stereo(441, left = 1_000, right = 3_000))
+
+        assertEquals(listOf(882, 882), emitted.map { it.pcm.size })
+        assertEquals(2_000, sample(emitted[0].pcm, 0))
+        assertEquals(listOf(0L, 10_000L), emitted.map { it.timestampUs })
+    }
+
+    @Test
+    fun `mono output fills silence in mono frames`() {
+        feed.start(outputChannels = 1)
+        advanceMs(10_000)
+
+        feed.fillSilence()
+
+        assertEquals(sampleRate * 2, emitted.single().pcm.size)
     }
 
     @Test

@@ -64,3 +64,32 @@ internal fun applyGain(source: ByteArray, size: Int, gain: Float): ByteArray {
     }
     return output
 }
+
+/** Copies each mono PCM16 sample to both channels of an interleaved stereo buffer. */
+internal fun monoToStereoPcm16(source: ByteArray, size: Int): ByteArray {
+    val samples = size / 2
+    val output = ByteArray(samples * 4)
+    for (i in 0 until samples) {
+        val lo = source[i * 2]
+        val hi = source[i * 2 + 1]
+        output[i * 4] = lo
+        output[i * 4 + 1] = hi
+        output[i * 4 + 2] = lo
+        output[i * 4 + 3] = hi
+    }
+    return output
+}
+
+/** Averages the two channels of an interleaved stereo PCM16 buffer. */
+internal fun stereoToMonoPcm16(source: ByteArray, size: Int): ByteArray {
+    val frames = size / 4
+    val output = ByteArray(frames * 2)
+    for (i in 0 until frames) {
+        val left = ((source[i * 4 + 1].toInt() shl 8) or (source[i * 4].toInt() and 0xFF)).toShort().toInt()
+        val right = ((source[i * 4 + 3].toInt() shl 8) or (source[i * 4 + 2].toInt() and 0xFF)).toShort().toInt()
+        val mixed = (left + right) / 2
+        output[i * 2] = (mixed and 0xFF).toByte()
+        output[i * 2 + 1] = ((mixed shr 8) and 0xFF).toByte()
+    }
+    return output
+}

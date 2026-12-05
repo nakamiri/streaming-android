@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.sp
 import com.reaream.app.streaming.ingest.RtmpIngestStatus
 
 /**
- * On-screen (not streamed) status for RTMP receive mode: the URL to set on the camera
+ * On-screen (not streamed) status for RTMP receive mode: the URL to set on the RTMP source
  * while waiting, and a one-line summary once video is flowing.
  */
 @Composable
@@ -69,8 +69,8 @@ fun RtmpIngestOverlay(
 private fun WaitingPanel(status: RtmpIngestStatus, modifier: Modifier = Modifier) {
     val title = when (status.phase) {
         RtmpIngestStatus.Phase.STOPPED -> "RTMP受信を準備しています"
-        RtmpIngestStatus.Phase.WAITING -> "カメラからのRTMP配信を待っています"
-        RtmpIngestStatus.Phase.CONNECTED -> "カメラが接続しました。配信開始を待っています"
+        RtmpIngestStatus.Phase.WAITING -> "配信元からのRTMP配信を待っています"
+        RtmpIngestStatus.Phase.CONNECTED -> "配信元が接続しました。配信開始を待っています"
         RtmpIngestStatus.Phase.RECEIVING -> "映像の受信を待っています"
         RtmpIngestStatus.Phase.ERROR -> "RTMP受信を開始できません"
     }
@@ -85,12 +85,12 @@ private fun WaitingPanel(status: RtmpIngestStatus, modifier: Modifier = Modifier
         Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         if (status.urls.isEmpty()) {
             Text(
-                "テザリング（Wi-Fiアクセスポイント）をオンにして、カメラをこの端末のWi-Fiにつないでください。",
+                "テザリング（Wi-Fiアクセスポイント）をオンにして、配信元の機器をこの端末のWi-Fiにつないでください。",
                 color = Color.White.copy(alpha = 0.85f),
                 fontSize = 13.sp,
             )
         } else {
-            Text("カメラの配信先（RTMP）に次のURLを設定:", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+            Text("配信元のRTMP配信先に次のURLを設定:", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     status.urls.forEachIndexed { index, url ->

@@ -2,23 +2,32 @@ package com.reaream.app.streaming.ingest
 
 /**
  * Converts decoded PCM (16-bit little endian, interleaved, any rate/channel count)
- * to the 44.1 kHz mono PCM that the existing AAC encoder path expects.
- * Uses channel averaging and linear interpolation; state is kept between calls so
- * consecutive buffers join without clicks.
+ * to 44.1 kHz PCM with [targetChannels] channels (1 or 2) for the AAC encoder path.
+ *
+ * Channel mapping: mono input is copied to both channels; for stereo output the first
+ * two input channels are kept as left/right; for mono output all channels are averaged.
+ * Uses linear interpolation; state is kept between calls so consecutive buffers join
+ * without clicks.
  */
-class PcmMonoResampler(private val targetSampleRate: Int = 44_100) {
+class PcmResampler(
+    private val targetSampleRate: Int = 44_100,
+    val targetChannels: Int = 2,
+) {
+    init {
+        require(targetChannels == 1 || targetChannels == 2) { "Unsupported channel count $targetChannels" }
+    }
 
     private var sourceRate = 0
     private var sourceChannels = 0
     private var position = 0.0
-    private var previousSample = 0
+    private val previous = IntArray(targetChannels)
     private var hasPrevious = false
 
     fun reset() {
         sourceRate = 0
         sourceChannels = 0
         position = 0.0
-        previousSample = 0
+        previous.fill(0)
         hasPrevious = false
     }
 
@@ -33,43 +42,55 @@ class PcmMonoResampler(private val targetSampleRate: Int = 44_100) {
         val frames = size / frameBytes
         if (frames == 0) return ByteArray(0)
 
-        val mono = IntArray(frames)
+        // tracks[c][i]: output channel c of input frame i.
+        val tracks = Array(targetChannels) { IntArray(frames) }
         for (frame in 0 until frames) {
-            var sum = 0
             val base = frame * frameBytes
-            for (channel in 0 until channelCount) {
-                val index = base + channel * 2
-                sum += ((pcm[index + 1].toInt() shl 8) or (pcm[index].toInt() and 0xFF)).toShort().toInt()
+            if (targetChannels == 1) {
+                var sum = 0
+                for (channel in 0 until channelCount) sum += sampleAt(pcm, base + channel * 2)
+                tracks[0][frame] = sum / channelCount
+            } else {
+                val left = sampleAt(pcm, base)
+                tracks[0][frame] = left
+                tracks[1][frame] = if (channelCount == 1) left else sampleAt(pcm, base + 2)
             }
-            mono[frame] = sum / channelCount
         }
 
         if (!hasPrevious) {
-            previousSample = mono[0]
+            for (c in 0 until targetChannels) previous[c] = tracks[c][0]
             hasPrevious = true
             position = 1.0
         }
 
-        // Virtual sequence: index 0 = previousSample, index i (1..frames) = mono[i - 1].
+        // Virtual sequence per channel: index 0 = previous, index i (1..frames) = track[i - 1].
         val step = sampleRate.toDouble() / targetSampleRate
+        val outFrameBytes = 2 * targetChannels
         val estimated = ((frames + 1 - position) / step).toInt() + 2
-        val out = ByteArray(estimated.coerceAtLeast(0) * 2)
-        var outSamples = 0
-        while (position < frames && outSamples * 2 + 1 < out.size) {
+        val out = ByteArray(estimated.coerceAtLeast(0) * outFrameBytes)
+        var outFrames = 0
+        while (position < frames && (outFrames + 1) * outFrameBytes <= out.size) {
             val index = position.toInt()
             val fraction = position - index
-            val a = if (index == 0) previousSample else mono[index - 1]
-            val b = mono[index]
-            val value = (a + (b - a) * fraction).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            out[outSamples * 2] = (value and 0xFF).toByte()
-            out[outSamples * 2 + 1] = ((value shr 8) and 0xFF).toByte()
-            outSamples++
+            for (c in 0 until targetChannels) {
+                val a = if (index == 0) previous[c] else tracks[c][index - 1]
+                val b = tracks[c][index]
+                val value = (a + (b - a) * fraction).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                val at = outFrames * outFrameBytes + c * 2
+                out[at] = (value and 0xFF).toByte()
+                out[at + 1] = ((value shr 8) and 0xFF).toByte()
+            }
+            outFrames++
             position += step
         }
         position -= frames
-        previousSample = mono[frames - 1]
-        return if (outSamples * 2 == out.size) out else out.copyOf(outSamples * 2)
+        for (c in 0 until targetChannels) previous[c] = tracks[c][frames - 1]
+        val outBytes = outFrames * outFrameBytes
+        return if (outBytes == out.size) out else out.copyOf(outBytes)
     }
+
+    private fun sampleAt(pcm: ByteArray, index: Int): Int =
+        ((pcm[index + 1].toInt() shl 8) or (pcm[index].toInt() and 0xFF)).toShort().toInt()
 }
 
 /**
@@ -107,7 +128,8 @@ class PlayoutClock(
 object IngestAddresses {
 
     const val DEFAULT_APP = "live"
-    const val DEFAULT_STREAM_KEY = "osmo"
+    /** Only shown in the receive URL; the server accepts any app and stream key. */
+    const val DEFAULT_STREAM_KEY = "stream"
     const val MIN_PORT = 1024
     const val MAX_PORT = 65535
     const val DEFAULT_PORT = 1935
@@ -119,7 +141,7 @@ object IngestAddresses {
     data class InterfaceAddress(val interfaceName: String, val address: String)
 
     /**
-     * Picks addresses the camera can reach, best first: tethering hotspot interfaces,
+     * Picks addresses the RTMP source can reach, best first: tethering hotspot interfaces,
      * then Wi-Fi/Ethernet. Mobile data, loopback and link-local addresses are dropped.
      */
     fun rankReceiveAddresses(addresses: List<InterfaceAddress>): List<String> =
@@ -160,7 +182,7 @@ internal fun encoderOrientationForSource(width: Int, height: Int): Int =
 
 /**
  * Keeps RTMP-received audio aligned with the wall clock so the outgoing stream never
- * runs out of audio (camera disconnected, Wi-Fi stall) and never drifts far ahead
+ * runs out of audio (source disconnected, Wi-Fi stall) and never drifts far ahead
  * (publisher clock slightly fast, bursts after a stall).
  */
 class ExternalAudioPacer(

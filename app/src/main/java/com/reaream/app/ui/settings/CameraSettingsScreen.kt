@@ -195,8 +195,8 @@ private fun VideoSourceSection(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     if (camera.videoSource == VideoSourceMode.RTMP_RECEIVE) {
-                        "Receive RTMP from an external camera (e.g. DJI Osmo Action) " +
-                            "connected to this phone's hotspot, and restream it with widgets"
+                        "Receive RTMP from a device that can stream it (action cam, another app) " +
+                            "on this phone's hotspot or Wi-Fi, and restream it with widgets"
                     } else {
                         "Use this phone's camera"
                     },
@@ -246,9 +246,9 @@ private fun VideoSourceSection(
                 )
                 val urls = status.urls
                 if (urls.isEmpty()) {
-                    Text("Turn on the hotspot and connect the camera to it to see the receive URL")
+                    Text("Turn on the hotspot (or join the same Wi-Fi) and connect the RTMP source to see the receive URL")
                 } else {
-                    Text("Set this as the camera's RTMP URL:")
+                    Text("Set this as the RTMP URL on the source:")
                     urls.forEach { Text(it) }
                 }
                 Text(

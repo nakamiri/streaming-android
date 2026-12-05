@@ -31,12 +31,12 @@ class Amf0Test {
     fun `decodes ECMA array used by onMetaData`() {
         val bytes = byteArrayOf(0x08, 0, 0, 0, 2) +
             key("width") + number(1920.0) +
-            key("encoder") + byteArrayOf(0x02) + shortString("Osmo") +
+            key("encoder") + byteArrayOf(0x02) + shortString("ActionCam") +
             byteArrayOf(0, 0, 0x09)
 
         val value = Amf0.decodeAll(bytes).single()
 
-        assertEquals(mapOf("width" to 1920.0, "encoder" to "Osmo"), value)
+        assertEquals(mapOf("width" to 1920.0, "encoder" to "ActionCam"), value)
     }
 
     @Test

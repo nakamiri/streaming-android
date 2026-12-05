@@ -94,7 +94,7 @@ class RtmpIngestServerTest {
         )
 
         waitUntil("two video packets") { listener.videoPackets.size == 2 }
-        assertEquals(listOf("start:live/osmo"), events())
+        assertEquals(listOf("start:live/stream"), events())
         assertEquals(listOf("listening", "connected"), callbacks.events.toList())
 
         camera.close()
@@ -107,7 +107,7 @@ class RtmpIngestServerTest {
         startServer()
         val stale = connect()
         stale.send(RtmpPublisherScript().connectAndPublish().bytes())
-        waitUntil("first publish") { events() == listOf("start:live/osmo") }
+        waitUntil("first publish") { events() == listOf("start:live/stream") }
 
         // Wi-Fi dropped: the camera reconnects while the old socket is still open on our side.
         val fresh = connect()
@@ -121,7 +121,7 @@ class RtmpIngestServerTest {
         waitUntil("video from the new connection") { listener.videoPackets.size == 1 }
         // The replaced session ends quietly: no stop or disconnect that would tear down the new one.
         Thread.sleep(200)
-        assertEquals(listOf("start:live/osmo", "start:live/osmo"), events())
+        assertEquals(listOf("start:live/stream", "start:live/stream"), events())
         assertEquals(listOf("listening", "connected", "connected"), callbacks.events.toList())
 
         // The server closed the stale socket: reading ends (EOF or reset) instead of timing out.
@@ -141,12 +141,12 @@ class RtmpIngestServerTest {
         val server = startServer()
         val camera = connect()
         camera.send(RtmpPublisherScript().connectAndPublish().bytes())
-        waitUntil("publish") { events() == listOf("start:live/osmo") }
+        waitUntil("publish") { events() == listOf("start:live/stream") }
 
         server.stop()
 
         Thread.sleep(200)
-        assertEquals(listOf("start:live/osmo"), events())
+        assertEquals(listOf("start:live/stream"), events())
         assertEquals(listOf("listening", "connected"), callbacks.events.toList())
         assertThrows(ConnectException::class.java) {
             Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 1000) }
@@ -173,7 +173,7 @@ class RtmpIngestServerTest {
         val camera = connect()
         camera.send(RtmpPublisherScript().connectAndPublish().bytes())
 
-        waitUntil("publish after restart") { events() == listOf("start:live/osmo") }
+        waitUntil("publish after restart") { events() == listOf("start:live/stream") }
     }
 
     @Test
@@ -186,6 +186,6 @@ class RtmpIngestServerTest {
         val camera = connect()
         camera.send(RtmpPublisherScript().connectAndPublish().bytes())
 
-        waitUntil("camera publish") { events() == listOf("start:live/osmo") }
+        waitUntil("camera publish") { events() == listOf("start:live/stream") }
     }
 }

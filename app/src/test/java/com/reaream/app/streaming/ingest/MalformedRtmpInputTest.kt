@@ -128,7 +128,7 @@ class MalformedRtmpInputTest {
         val error = runSession(client.bytes(), listener)
 
         assertTrue(error is IOException)
-        assertEquals(listOf("start:live/osmo", "stop"), listener.events)
+        assertEquals(listOf("start:live/stream", "stop"), listener.events)
     }
 
     @Test
@@ -176,7 +176,7 @@ class MalformedRtmpInputTest {
         val client = RtmpPublisherScript()
         client.command(3, 0, "connect", 1.0, mapOf("app" to "live"))
         client.command(3, 0, "createStream", 2.0, null)
-        client.command(8, 1, "play", 3.0, null, "osmo")
+        client.command(8, 1, "play", 3.0, null, "stream")
 
         val error = runSession(client.bytes())
 
