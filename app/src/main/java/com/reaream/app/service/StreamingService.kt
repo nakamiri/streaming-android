@@ -57,8 +57,10 @@ class StreamingService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
+            else -> if (!inForeground) stopSelf(startId)
         }
-        return START_STICKY
+        // A restart could not bring the stream back, so it would only leave an idle service.
+        return START_NOT_STICKY
     }
 
     private fun startForegroundWithNotification() {

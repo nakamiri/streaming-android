@@ -130,6 +130,21 @@ class StreamingServiceTest {
         assertEquals("LIVE 00:01", postedNotification()?.text())
     }
 
+    @Test
+    fun `service asks not to be restarted after its process is killed`() {
+        assertEquals(Service.START_NOT_STICKY, send(StreamingService.ACTION_START))
+        assertEquals(Service.START_NOT_STICKY, send(StreamingService.ACTION_UPDATE_INFO))
+        assertEquals(Service.START_NOT_STICKY, send(StreamingService.ACTION_STOP))
+    }
+
+    @Test
+    fun `restart without an intent posts nothing and stops the service`() {
+        send(action = null)
+
+        assertNull(postedNotification())
+        assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+
     private companion object {
         const val NOTIFICATION_ID = 1001
     }
