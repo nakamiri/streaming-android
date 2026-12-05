@@ -173,4 +173,30 @@ class StreamConfigTest {
 
         assertTrue(config.startValidationError()!!.contains("H.264"))
     }
+
+    @Test
+    fun `zero and negative encoder numbers are raised to the minimum`() {
+        val limited = StreamConfig(videoBitrate = 0, audioBitrate = -1, fps = 0, srtLatency = -5).withEncoderLimits()
+
+        assertEquals(100, limited.videoBitrate)
+        assertEquals(32, limited.audioBitrate)
+        assertEquals(1, limited.fps)
+        assertEquals(0, limited.srtLatency)
+    }
+
+    @Test
+    fun `huge encoder numbers are lowered so kbps to bps cannot overflow`() {
+        val limited = StreamConfig(videoBitrate = Int.MAX_VALUE, audioBitrate = 99_999, fps = 1000).withEncoderLimits()
+
+        assertEquals(100_000, limited.videoBitrate)
+        assertEquals(320, limited.audioBitrate)
+        assertEquals(60, limited.fps)
+    }
+
+    @Test
+    fun `ordinary encoder numbers are kept`() {
+        val config = StreamConfig(videoBitrate = 5000, audioBitrate = 128, fps = 30, srtLatency = 2000)
+
+        assertEquals(config, config.withEncoderLimits())
+    }
 }

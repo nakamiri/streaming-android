@@ -122,7 +122,7 @@ fun StreamEditScreen(
                                 youtubeLatency = youtubeLatency,
                                 youtubeAutoStart = youtubeAutoStart,
                                 youtubeAutoStop = youtubeAutoStop,
-                            )
+                            ).withEncoderLimits()
                         )
                         onBack()
                     }) {
