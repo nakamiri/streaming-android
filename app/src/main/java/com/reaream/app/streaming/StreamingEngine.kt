@@ -80,7 +80,12 @@ class StreamingEngine {
     private var latestVideoCodecConfig: ByteArray? = null
 
     private var startTimeNanos: Long = 0L
-    private var baseAudioTimestampUs: Long = -1L
+    private val audioClock = StreamClockAligner()
+    private val videoClock = StreamClockAligner()
+    // Guards the audio encoder and its PCM buffer: the audio thread encodes while the UI thread can replace it.
+    private val audioEncoderLock = Any()
+    private var videoNeedsKeyFrame = false
+    private var lastSyncFrameRequestNanos = 0L
     private var pendingAudioPresentationTimeUs: Long = 0L
     private val totalBytesSent = AtomicLong(0L)
 
@@ -135,7 +140,9 @@ class StreamingEngine {
         poorQualityStreak = 0
         goodQualityStreak = 0
         totalBytesSent.set(0L)
-        baseAudioTimestampUs = -1L
+        audioClock.reset()
+        videoClock.reset()
+        videoNeedsKeyFrame = false
         videoFramesSentThisSecond.set(0)
         videoFramesDroppedThisSecond.set(0)
         latestVideoCodecConfig = null
@@ -166,9 +173,14 @@ class StreamingEngine {
                 }
 
                 startTimeNanos = System.nanoTime()
-                baseAudioTimestampUs = -1L
+                audioClock.reset()
+                videoClock.reset()
                 totalBytesSent.set(0L)
                 _state.update { it.copy(isStreaming = true, isConnecting = false, error = null) }
+                // The output loop already consumed the encoder's format while connecting.
+                latestVideoCodecConfig?.let {
+                    createdConnection.sendVideo(it, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+                }
 
                 val currentState = _state.value
                 if (currentState.videoWidth > 0 && currentState.videoHeight > 0) {
@@ -254,13 +266,14 @@ class StreamingEngine {
     fun onAudioData(buffer: ByteArray, presentationTimeUs: Long, inputLevel: Float, outputLevel: Float) {
         if (!_state.value.isStreaming) return
         _state.update { if (it.isStreaming) it.copy(inputAudioLevel = inputLevel, outputAudioLevel = outputLevel) else it }
-        if (baseAudioTimestampUs < 0) baseAudioTimestampUs = presentationTimeUs
-        val relativeUs = presentationTimeUs - baseAudioTimestampUs
+        val relativeUs = audioClock.align(presentationTimeUs, streamTimeUs())
         try {
-            audioEncoder?.let { encoder ->
-                bufferAudioPcm(buffer, relativeUs)
-                drainAudioEncoderInput(encoder)
-                drainAudioEncoderOutput(encoder)
+            synchronized(audioEncoderLock) {
+                audioEncoder?.let { encoder ->
+                    bufferAudioPcm(buffer, relativeUs)
+                    drainAudioEncoderInput(encoder)
+                    drainAudioEncoderOutput(encoder)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error encoding audio", e)
@@ -280,6 +293,9 @@ class StreamingEngine {
     }
 
     private fun isSessionActive(session: Int): Boolean = sessionVersion.get() == session
+
+    /** Microseconds since the connection was ready; video and audio timestamps both count from here. */
+    private fun streamTimeUs(): Long = (System.nanoTime() - startTimeNanos) / 1000L
 
     private fun handleStartFailure(session: Int, message: String, cause: Throwable? = null) {
         if (!isSessionActive(session)) return
@@ -383,9 +399,7 @@ class StreamingEngine {
                     "(${selected.name}, ${selected.label})",
             )
 
-            if (_state.value.isStreaming) {
-                ensureVideoOutputLoop(session)
-            }
+            ensureVideoOutputLoop(session)
         } catch (e: Exception) {
             if (_state.value.isConnecting) {
                 handleStartFailure(session, "映像エンコーダの初期化に失敗しました", e)
@@ -396,12 +410,13 @@ class StreamingEngine {
     }
 
     private fun ensureVideoOutputLoop(session: Int) {
-        if (!isSessionActive(session) || !_state.value.isStreaming || videoEncoder == null) return
+        if (!isSessionActive(session) || videoEncoder == null) return
         if (videoOutputJob?.isActive == true) return
 
+        // Runs while connecting and reconnecting too: an encoder nobody drains blocks the GL thread.
         videoOutputJob = scope.launch {
             val info = MediaCodec.BufferInfo()
-            while (isSessionActive(session) && _state.value.isStreaming) {
+            while (isSessionActive(session) && _state.value.let { it.isStreaming || it.isConnecting }) {
                 val encoder = videoEncoder ?: break
                 try {
                     when (val outputIndex = encoder.dequeueOutputBuffer(info, 10_000)) {
@@ -415,12 +430,20 @@ class StreamingEngine {
                                 val data = copyOutputBuffer(outputBuffer, info)
                                 val isCodecConfig =
                                     info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                                val target = connection?.takeIf { _state.value.isStreaming && it.isConnected }
+                                val isKeyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                                 if (isCodecConfig) {
                                     latestVideoCodecConfig = data.copyOf()
-                                }
-                                val sent = connection?.sendVideo(data, info.presentationTimeUs, info.flags) == true
-                                if (!isCodecConfig) {
-                                    if (sent) {
+                                    target?.sendVideo(data, 0L, info.flags)
+                                } else if (target == null) {
+                                    // Nothing to send to yet; the receiver must restart on a key frame.
+                                    videoNeedsKeyFrame = true
+                                } else if (videoNeedsKeyFrame && !isKeyFrame) {
+                                    requestVideoSyncFrame(encoder)
+                                } else {
+                                    videoNeedsKeyFrame = false
+                                    val timeUs = videoClock.align(info.presentationTimeUs, streamTimeUs())
+                                    if (target.sendVideo(data, timeUs, info.flags)) {
                                         totalBytesSent.addAndGet(data.size.toLong())
                                         videoFramesSentThisSecond.incrementAndGet()
                                     } else {
@@ -443,13 +466,26 @@ class StreamingEngine {
         }
     }
 
+    private fun requestVideoSyncFrame(encoder: MediaCodec) {
+        val now = System.nanoTime()
+        if (now - lastSyncFrameRequestNanos < SYNC_FRAME_REQUEST_INTERVAL_NS) return
+        lastSyncFrameRequestNanos = now
+        try {
+            encoder.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+        } catch (e: Exception) {
+            Log.w(TAG, "Sync frame request failed", e)
+        }
+    }
+
     private fun sendVideoCodecConfigFromFormat(format: MediaFormat) {
         val codecConfig = buildCodecConfigBuffer(format) ?: run {
             Log.w(TAG, "Encoder output format did not expose codec config buffers")
             return
         }
         latestVideoCodecConfig = codecConfig.copyOf()
-        if (connection?.sendVideo(codecConfig, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != true) {
+        // While connecting there is nothing to send to; the start path sends the stored config.
+        val target = connection?.takeIf { it.isConnected } ?: return
+        if (!target.sendVideo(codecConfig, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)) {
             Log.w(TAG, "Failed to send codec config from output format")
         }
     }
@@ -539,17 +575,19 @@ class StreamingEngine {
     }
 
     private fun recreateAudioEncoder(config: StreamConfig) {
-        try {
-            audioEncoder?.stop()
-        } catch (_: Exception) {
+        synchronized(audioEncoderLock) {
+            try {
+                audioEncoder?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                audioEncoder?.release()
+            } catch (_: Exception) {
+            }
+            audioEncoder = null
+            pendingAudioPcm.clear()
+            setupAudioEncoder(config)
         }
-        try {
-            audioEncoder?.release()
-        } catch (_: Exception) {
-        }
-        audioEncoder = null
-        pendingAudioPcm.clear()
-        setupAudioEncoder(config)
         Log.i(TAG, "Audio encoder updated: ${config.audioBitrate}kbps")
     }
 
@@ -574,7 +612,12 @@ class StreamingEngine {
     }
 
     private fun releaseEncoders() {
-        glPipeline.detachEncoderSurfaceSync()
+        try {
+            glPipeline.detachEncoderSurfaceSync()
+        } catch (e: Exception) {
+            // The encoders below must still be released and the state reset.
+            Log.w(TAG, "Detaching the encoder surface failed", e)
+        }
 
         try {
             videoEncoder?.stop()
@@ -592,19 +635,22 @@ class StreamingEngine {
         }
         videoEncoderSurface = null
 
-        try {
-            audioEncoder?.stop()
-        } catch (_: Exception) {
+        synchronized(audioEncoderLock) {
+            try {
+                audioEncoder?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                audioEncoder?.release()
+            } catch (_: Exception) {
+            }
+            audioEncoder = null
+            pendingAudioPresentationTimeUs = 0L
+            pendingAudioPcm.clear()
         }
-        try {
-            audioEncoder?.release()
-        } catch (_: Exception) {
-        }
-        audioEncoder = null
 
-        baseAudioTimestampUs = -1L
-        pendingAudioPresentationTimeUs = 0L
-        pendingAudioPcm.clear()
+        audioClock.reset()
+        videoClock.reset()
         latestVideoCodecConfig = null
         poorQualityStreak = 0
         goodQualityStreak = 0
@@ -891,6 +937,7 @@ class StreamingEngine {
         private const val TAG = "StreamingEngine"
         private const val NORMAL_PREVIEW_FPS_WHILE_ENCODING = 30
         private const val THERMAL_PREVIEW_FPS_WHILE_ENCODING = 15
+        private const val SYNC_FRAME_REQUEST_INTERVAL_NS = 500_000_000L
         private const val AUDIO_SAMPLE_RATE = 44_100
         private const val AUDIO_PCM_BYTES_PER_SAMPLE = 2
         private const val AUDIO_AAC_SAMPLES_PER_FRAME = 1024
