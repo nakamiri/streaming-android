@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
@@ -30,6 +31,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -40,6 +42,12 @@ import com.reaream.app.data.LocationAccess
 import com.reaream.app.data.model.ClockWidgetConfig
 import com.reaream.app.data.model.LocationWidgetConfig
 import com.reaream.app.data.model.WidgetSettings
+import com.reaream.app.streaming.MAP_WIDGET_BORDER_DP
+import com.reaream.app.streaming.MAP_WIDGET_CORNER_DP
+import com.reaream.app.streaming.TEXT_WIDGET_CORNER_DP
+import com.reaream.app.streaming.TEXT_WIDGET_LINE_HEIGHT
+import com.reaream.app.streaming.TEXT_WIDGET_PADDING_X_DP
+import com.reaream.app.streaming.TEXT_WIDGET_PADDING_Y_DP
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.*
@@ -408,9 +416,14 @@ private fun WidgetBadge(text: String, fontSize: Int) {
         fontSize = fontSize.sp,
         fontWeight = FontWeight.Bold,
         fontFamily = FontFamily.Monospace,
+        // The theme's fixed line height would make the box differ from the stream's.
+        lineHeight = (fontSize * TEXT_WIDGET_LINE_HEIGHT).sp,
+        style = LocalTextStyle.current.copy(
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+        ),
         modifier = Modifier
-            .background(Color(0xA0000000), RoundedCornerShape(6.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .background(Color(0xA0000000), RoundedCornerShape(TEXT_WIDGET_CORNER_DP.dp))
+            .padding(horizontal = TEXT_WIDGET_PADDING_X_DP.dp, vertical = TEXT_WIDGET_PADDING_Y_DP.dp),
     )
 }
 
@@ -425,7 +438,7 @@ private fun MapWidgetView(bitmap: android.graphics.Bitmap, sizeDp: Int) {
         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
         modifier = Modifier
             .size(sizeDp.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .border(2.dp, Color.White, RoundedCornerShape(8.dp)),
+            .clip(RoundedCornerShape(MAP_WIDGET_CORNER_DP.dp))
+            .border(MAP_WIDGET_BORDER_DP.dp, Color.White, RoundedCornerShape(MAP_WIDGET_CORNER_DP.dp)),
     )
 }

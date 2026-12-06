@@ -41,7 +41,6 @@ class WidgetRenderer {
     // Accumulated bounding rect of widgets drawn this frame — passed to YuvCompositor
     // to limit blending to only the regions that actually have pixels.
     private val dirtyRect = Rect()
-    private val textBounds = Rect()
     private val mapClipPath = Path()
 
     private var cachedClockPattern: String? = null
@@ -76,7 +75,6 @@ class WidgetRenderer {
         }
     }
 
-    private val textPadding = 12f
 
     fun renderOntoFrame(
         yuvData: ByteArray,
@@ -224,12 +222,14 @@ class WidgetRenderer {
         val dst = RectF(x, y, x + mapSize, y + mapSize)
 
         mapClipPath.reset()
-        mapClipPath.addRoundRect(dst, 12f, 12f, Path.Direction.CW)
+        val corner = MAP_WIDGET_CORNER_DP * screenDensity
+        mapClipPath.addRoundRect(dst, corner, corner, Path.Direction.CW)
         canvas.save()
         canvas.clipPath(mapClipPath)
         canvas.drawBitmap(mapBitmap, null, dst, null)
         canvas.restore()
-        canvas.drawRoundRect(dst, 12f, 12f, borderPaint)
+        borderPaint.strokeWidth = MAP_WIDGET_BORDER_DP * screenDensity
+        canvas.drawRoundRect(dst, corner, corner, borderPaint)
 
         dirtyRect.union(dst.left.toInt(), dst.top.toInt(), dst.right.toInt() + 1, dst.bottom.toInt() + 1)
     }
@@ -245,19 +245,21 @@ class WidgetRenderer {
     ) {
         textPaint.textSize = fontSize * screenDensity
 
-        textPaint.getTextBounds(text, 0, text.length, textBounds)
-        val textW = textBounds.width().toFloat()
-        val textH = textBounds.height().toFloat()
-
-        val bgW = textW + textPadding * 2
-        val bgH = textH + textPadding * 2
+        // Same box as WidgetBadge on screen, so a widget sits where the preview shows it.
+        val metrics = textPaint.fontMetrics
+        val padX = TEXT_WIDGET_PADDING_X_DP * screenDensity
+        val padY = TEXT_WIDGET_PADDING_Y_DP * screenDensity
+        val lineHeight = textPaint.textSize * TEXT_WIDGET_LINE_HEIGHT
+        val (bgW, bgH) = textWidgetBoxSize(textPaint.measureText(text), lineHeight, screenDensity)
 
         val x = (xPct * width).coerceIn(0f, (width - bgW).coerceAtLeast(0f))
         val y = (yPct * height).coerceIn(0f, (height - bgH).coerceAtLeast(0f))
 
         val bgRect = RectF(x, y, x + bgW, y + bgH)
-        canvas.drawRoundRect(bgRect, 8f, 8f, bgPaint)
-        canvas.drawText(text, x + textPadding, y + textPadding + textH, textPaint)
+        val corner = TEXT_WIDGET_CORNER_DP * screenDensity
+        canvas.drawRoundRect(bgRect, corner, corner, bgPaint)
+        val baseline = y + padY + (lineHeight - (metrics.descent - metrics.ascent)) / 2 - metrics.ascent
+        canvas.drawText(text, x + padX, baseline, textPaint)
 
         dirtyRect.union(x.toInt(), y.toInt(), (x + bgW).toInt() + 1, (y + bgH).toInt() + 1)
     }
@@ -305,3 +307,15 @@ class WidgetRenderer {
         val mapGeneration: Int,
     )
 }
+
+// The on-screen widgets in WidgetOverlay use the same values.
+internal const val TEXT_WIDGET_PADDING_X_DP = 10f
+internal const val TEXT_WIDGET_PADDING_Y_DP = 4f
+internal const val TEXT_WIDGET_CORNER_DP = 6f
+/** Line height as a multiple of the font size. */
+internal const val TEXT_WIDGET_LINE_HEIGHT = 1.2f
+internal const val MAP_WIDGET_CORNER_DP = 8f
+internal const val MAP_WIDGET_BORDER_DP = 2f
+
+internal fun textWidgetBoxSize(textWidth: Float, lineHeight: Float, density: Float): Pair<Float, Float> =
+    Pair(textWidth + TEXT_WIDGET_PADDING_X_DP * density * 2, lineHeight + TEXT_WIDGET_PADDING_Y_DP * density * 2)

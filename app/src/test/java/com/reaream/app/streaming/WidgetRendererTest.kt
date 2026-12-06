@@ -220,4 +220,11 @@ class WidgetRendererTest {
         renderer.renderOntoFrame(frame, w, h, settings)
         mapBmp.recycle()
     }
+
+    @Test
+    fun `a text widget's box is the text plus the padding the screen uses`() {
+        val (width, height) = textWidgetBoxSize(textWidth = 200f, lineHeight = 40f, density = 2f)
+        assertEquals(240f, width, 0.01f)
+        assertEquals(56f, height, 0.01f)
+    }
 }
