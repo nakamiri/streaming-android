@@ -584,7 +584,7 @@ private fun LiveStreamSettingsDialog(
     var videoBitrateText by remember(stream.videoBitrate) { mutableStateOf(stream.videoBitrate.toString()) }
     var audioBitrateText by remember(stream.audioBitrate) { mutableStateOf(stream.audioBitrate.toString()) }
 
-    // Closing does not move focus off a field, so text still being typed is applied here.
+    // The close button does not move focus off a field, so it applies text still being typed; back and outside taps discard it.
     val closeDialog = {
         committedBitrateKbps(videoBitrateText, VIDEO_BITRATE_KBPS_LIMITS)
             ?.takeIf { it != stream.videoBitrate }
@@ -596,7 +596,7 @@ private fun LiveStreamSettingsDialog(
     }
 
     androidx.compose.material3.AlertDialog(
-        onDismissRequest = closeDialog,
+        onDismissRequest = onDismiss,
         title = { androidx.compose.material3.Text("配信設定") },
         text = {
             Column(
