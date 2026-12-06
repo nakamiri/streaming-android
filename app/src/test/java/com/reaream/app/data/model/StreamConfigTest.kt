@@ -209,6 +209,18 @@ class StreamConfigTest {
     }
 
     @Test
+    fun `editValidationError accepts a stream whose url is still blank`() {
+        assertNull(StreamConfig(url = "").editValidationError())
+    }
+
+    @Test
+    fun `editValidationError rejects a protocol that cannot start even without a url`() {
+        val rist = StreamConfig(url = "", protocol = StreamProtocol.RIST)
+
+        assertTrue(rist.editValidationError()!!.contains("RIST"))
+    }
+
+    @Test
     fun `saveValidationError accepts a stream that can start`() {
         assertNull(StreamConfig(url = "rtmp://example/live").saveValidationError())
     }
@@ -237,17 +249,5 @@ class StreamConfigTest {
         val config = StreamConfig(videoBitrate = 5000, audioBitrate = 128, fps = 30, srtLatency = 2000)
 
         assertEquals(config, config.withEncoderLimits())
-    }
-
-    @Test
-    fun `editValidationError accepts a stream whose url is still blank`() {
-        assertNull(StreamConfig(url = "").editValidationError())
-    }
-
-    @Test
-    fun `editValidationError rejects a protocol that cannot start even without a url`() {
-        val rist = StreamConfig(url = "", protocol = StreamProtocol.RIST)
-
-        assertTrue(rist.editValidationError()!!.contains("RIST"))
     }
 }
