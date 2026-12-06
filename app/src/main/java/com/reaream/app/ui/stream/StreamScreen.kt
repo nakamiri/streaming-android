@@ -924,6 +924,25 @@ private fun PortraitOverlay(
 // Unbinds a camera left bound for a live stream once that stream ends; cancelled when the preview comes back.
 private var pendingCameraRelease: kotlinx.coroutines.Job? = null
 
+/**
+ * What the camera is bound to instead of the activity: it stays started while a stream is live,
+ * so the camera keeps running when the app goes to the background.
+ */
+private class StreamCameraLifecycle : androidx.lifecycle.LifecycleOwner {
+    private val registry = androidx.lifecycle.LifecycleRegistry(this)
+    override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+
+    fun update(screenStarted: Boolean, live: Boolean) {
+        registry.currentState = if (screenStarted || live) {
+            androidx.lifecycle.Lifecycle.State.RESUMED
+        } else {
+            androidx.lifecycle.Lifecycle.State.CREATED
+        }
+    }
+}
+
+private val streamCameraLifecycle = StreamCameraLifecycle()
+
 @Composable
 @OptIn(markerClass = [ExperimentalCamera2Interop::class])
 fun CameraPreview(
@@ -979,6 +998,27 @@ fun CameraPreview(
 
     LaunchedEffect(useFrontCamera) {
         glPipeline.setFrontCamera(useFrontCamera)
+    }
+
+    DisposableEffect(lifecycleOwner, engine) {
+        var live = engine.state.value.let { it.isStreaming || it.isConnecting }
+        fun screenStarted() = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            // A destroyed activity must not leave the camera running behind it.
+            val destroyed = event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
+            streamCameraLifecycle.update(screenStarted(), live && !destroyed)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        val liveJob = lifecycleOwner.lifecycleScope.launch {
+            engine.state.collect { state ->
+                live = state.isStreaming || state.isConnecting
+                streamCameraLifecycle.update(screenStarted(), live)
+            }
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            liveJob.cancel()
+        }
     }
 
     DisposableEffect(cameraSelector, fps, resolution, displayRotation, stabilizationMode, cameraEnabled) {
@@ -1069,7 +1109,7 @@ fun CameraPreview(
                     }
                 }
 
-                val camera = cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, preview)
+                val camera = cameraProvider.bindToLifecycle(streamCameraLifecycle, cameraSelector, preview)
                 camera.cameraControl.enableTorch(torchEnabled)
                 camera.cameraControl.setZoomRatio(zoomRatio)
                 cameraInstance = camera
