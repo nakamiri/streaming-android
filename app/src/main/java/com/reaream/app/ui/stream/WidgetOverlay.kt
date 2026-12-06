@@ -18,7 +18,6 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
@@ -31,6 +30,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -62,6 +62,8 @@ fun WidgetOverlay(
     locationAccess: LocationAccess = LocationAccess.PRECISE,
     isEditMode: Boolean = false,
     landscapeLayout: Boolean = false,
+    /** Density for the edit buttons, which keep their size when the widgets are drawn scaled. */
+    controlsDensity: Density = LocalDensity.current,
     onUpdateWidgets: ((WidgetSettings) -> Unit)? = null,
     onRecheckPermission: (() -> Unit)? = null,
 ) {
@@ -87,6 +89,7 @@ fun WidgetOverlay(
                 y = widgetSettings.mapWidget.yFor(landscapeLayout),
                 fontSize = widgetSettings.mapWidget.sizeDp,
                 containerSize = containerSize,
+                controlsDensity = controlsDensity,
                 isEditMode = isEditMode,
                 selected = selectedWidget == EditableWidget.MAP,
                 onSelect = { selectedWidget = EditableWidget.MAP },
@@ -107,7 +110,7 @@ fun WidgetOverlay(
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(top = 2.dp),
+                            modifier = Modifier.padding(bottom = 4.dp),
                         ) {
                             SizeButton(icon = Icons.Filled.ZoomOut) {
                                 if (mapConfig.zoom > 10) {
@@ -143,6 +146,7 @@ fun WidgetOverlay(
                 y = widgetSettings.clockWidget.yFor(landscapeLayout),
                 fontSize = widgetSettings.clockWidget.fontSize,
                 containerSize = containerSize,
+                controlsDensity = controlsDensity,
                 isEditMode = isEditMode,
                 selected = selectedWidget == EditableWidget.CLOCK,
                 onSelect = { selectedWidget = EditableWidget.CLOCK },
@@ -174,6 +178,7 @@ fun WidgetOverlay(
                     y = widgetSettings.locationWidget.yFor(landscapeLayout),
                     fontSize = widgetSettings.locationWidget.fontSize,
                     containerSize = containerSize,
+                controlsDensity = controlsDensity,
                     isEditMode = isEditMode,
                     selected = selectedWidget == EditableWidget.LOCATION,
                     onSelect = { selectedWidget = EditableWidget.LOCATION },
@@ -201,6 +206,7 @@ fun WidgetOverlay(
                 y = speedConfig.yFor(landscapeLayout),
                 fontSize = speedConfig.fontSize,
                 containerSize = containerSize,
+                controlsDensity = controlsDensity,
                 isEditMode = isEditMode,
                 selected = selectedWidget == EditableWidget.SPEED,
                 onSelect = { selectedWidget = EditableWidget.SPEED },
@@ -285,6 +291,7 @@ private fun DraggableWidget(
     minSize: Int = 8,
     maxSize: Int = 60,
     sizeStep: Int = 2,
+    controlsDensity: Density = LocalDensity.current,
     extraEditContent: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -341,29 +348,50 @@ private fun DraggableWidget(
                 } else Modifier
             ),
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (showControls) {
-                extraEditContent?.invoke()
-            }
-            content()
-            if (showControls) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(top = 2.dp),
-                ) {
-                    SizeButton(icon = Icons.Filled.Remove) {
-                        if (fontSize > minSize) onFontSizeChange(fontSize - sizeStep)
-                    }
-                    Text(
-                        text = "${fontSize}",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        modifier = Modifier
-                            .background(Color(0x80000000), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                    SizeButton(icon = Icons.Filled.Add) {
-                        if (fontSize < maxSize) onFontSizeChange(fontSize + sizeStep)
+        content()
+    }
+
+    if (showControls) {
+        var controlsSize by remember { mutableStateOf(IntSize.Zero) }
+        val gap = with(controlsDensity) { 4.dp.roundToPx() }
+        val controlsOffset = editControlsOffset(
+            widgetX = clampedX.roundToInt(),
+            widgetY = clampedY.roundToInt(),
+            widget = widgetSize,
+            controls = controlsSize,
+            container = containerSize,
+            gap = gap,
+        )
+        Box(
+            modifier = Modifier
+                .zIndex(2f)
+                .offset { controlsOffset }
+                .onSizeChanged { controlsSize = it }
+                // A tap between the buttons must not reach the container, which would hide them.
+                .pointerInput(Unit) { detectTapGestures { } },
+        ) {
+            // Finger-sized whatever scale the widgets are drawn at.
+            CompositionLocalProvider(LocalDensity provides controlsDensity) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    extraEditContent?.invoke()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SizeButton(icon = Icons.Filled.Remove) {
+                            if (fontSize > minSize) onFontSizeChange(fontSize - sizeStep)
+                        }
+                        Text(
+                            text = "${fontSize}",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            modifier = Modifier
+                                .background(Color(0x80000000), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                        SizeButton(icon = Icons.Filled.Add) {
+                            if (fontSize < maxSize) onFontSizeChange(fontSize + sizeStep)
+                        }
                     }
                 }
             }
@@ -371,22 +399,49 @@ private fun DraggableWidget(
     }
 }
 
+/**
+ * Where a selected widget's edit controls go: centred under the widget, above it when there is no room below,
+ * and always inside the container, where they can be tapped.
+ */
+internal fun editControlsOffset(
+    widgetX: Int,
+    widgetY: Int,
+    widget: IntSize,
+    controls: IntSize,
+    container: IntSize,
+    gap: Int,
+): IntOffset {
+    val x = (widgetX + (widget.width - controls.width) / 2)
+        .coerceIn(0, (container.width - controls.width).coerceAtLeast(0))
+    val below = widgetY + widget.height + gap
+    val above = widgetY - gap - controls.height
+    val y = when {
+        below + controls.height <= container.height -> below
+        above >= 0 -> above
+        else -> (container.height - controls.height).coerceAtLeast(0)
+    }
+    return IntOffset(x, y)
+}
+
 @Composable
 private fun SizeButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
 ) {
-    IconButton(
-        onClick = onClick,
+    // A plain box: IconButton draws 48dp while taking 24dp of layout, so neighbours overlapped.
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(24.dp)
-            .background(Color(0xCC000000), CircleShape),
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(Color(0xCC000000))
+            .clickable(onClick = onClick),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = Color.White,
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }

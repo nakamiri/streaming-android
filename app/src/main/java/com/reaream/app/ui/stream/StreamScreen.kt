@@ -265,6 +265,7 @@ fun StreamScreen(
                     locationAccess = locationAccess,
                     isEditMode = widgetEditMode,
                     landscapeLayout = widgetsLandscape,
+                    controlsDensity = screenDensity,
                     onUpdateWidgets = ::updateEditingWidgets,
                     onRecheckPermission = onRecheckPermission,
                 )
