@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
@@ -31,7 +30,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -410,21 +408,28 @@ private fun ClockContent(format: String, fontSize: Int) {
 
 @Composable
 private fun WidgetBadge(text: String, fontSize: Int) {
-    Text(
-        text = text,
-        color = Color.White,
-        fontSize = fontSize.sp,
-        fontWeight = FontWeight.Bold,
-        fontFamily = FontFamily.Monospace,
-        // The theme's fixed line height would make the box differ from the stream's.
-        lineHeight = (fontSize * TEXT_WIDGET_LINE_HEIGHT).sp,
-        style = LocalTextStyle.current.copy(
-            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
-        ),
+    val lineHeight = (fontSize * TEXT_WIDGET_LINE_HEIGHT).sp
+    // A fixed height: fallback fonts (Japanese addresses) make the text's own line taller than the stream draws it.
+    val boxHeight = with(LocalDensity.current) { lineHeight.toDp() } + (TEXT_WIDGET_PADDING_Y_DP * 2).dp
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
             .background(Color(0xA0000000), RoundedCornerShape(TEXT_WIDGET_CORNER_DP.dp))
-            .padding(horizontal = TEXT_WIDGET_PADDING_X_DP.dp, vertical = TEXT_WIDGET_PADDING_Y_DP.dp),
-    )
+            .padding(horizontal = TEXT_WIDGET_PADDING_X_DP.dp)
+            .height(boxHeight),
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = fontSize.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            lineHeight = lineHeight,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.wrapContentHeight(unbounded = true),
+        )
+    }
 }
 
 @Composable

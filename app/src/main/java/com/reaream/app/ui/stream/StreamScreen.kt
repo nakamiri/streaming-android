@@ -252,11 +252,9 @@ fun StreamScreen(
             )
 
             val screenDensity = LocalDensity.current
+            // The stream draws widget text without the system font scale.
             CompositionLocalProvider(
-                LocalDensity provides androidx.compose.ui.unit.Density(
-                    screenDensity.density * widgetScale,
-                    screenDensity.fontScale,
-                ),
+                LocalDensity provides androidx.compose.ui.unit.Density(screenDensity.density * widgetScale, 1f),
             ) {
                 WidgetOverlay(
                     widgetSettings = currentWidgets,
