@@ -272,6 +272,20 @@ class RtmpIngestControllerTest {
         assertTrue(status.error!!.contains("1935"))
     }
 
+    @Test
+    fun `starting again on the same port retries a server that failed`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        controller.onServerError("ポート 1935 で待ち受けできません: Address already in use")
+
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+
+        assertEquals(2, servers.size)
+        assertTrue(servers[0].stopped)
+        assertTrue(servers[1].started)
+        assertEquals(Phase.WAITING, status.phase)
+        assertNull(status.error)
+    }
+
     // --- settings changes ---
 
     @Test
@@ -525,6 +539,17 @@ class RtmpIngestControllerTest {
         assertEquals(1080 to 1920, factory.videoSizeHints.single())
         assertEquals(listOf(1080 to 1920), sink.sourceSizes)
         assertEquals("H.264 1080x1920", status.videoDescription)
+    }
+
+    @Test
+    fun `absurd metadata size is ignored and the default hint is used`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = false)
+        publish()
+        controller.onMetadata(StreamMetadata.fromAmf(mapOf("width" to 1e12, "height" to Double.POSITIVE_INFINITY)))
+
+        controller.onVideo(h264, 0)
+
+        assertEquals(1920 to 1080, factory.videoSizeHints.single())
     }
 
     // --- held frames and fps ---

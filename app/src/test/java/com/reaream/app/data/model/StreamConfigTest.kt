@@ -250,4 +250,10 @@ class StreamConfigTest {
 
         assertEquals(config, config.withEncoderLimits())
     }
+
+    @Test
+    fun `SRT is refused at start because nothing a receiver can read is sent`() {
+        val config = StreamConfig(url = "srt://example:9000", protocol = StreamProtocol.SRT)
+        assertTrue(config.startValidationError()!!.contains("SRT"))
+    }
 }

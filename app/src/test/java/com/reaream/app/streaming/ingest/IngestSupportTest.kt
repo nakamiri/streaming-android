@@ -90,15 +90,55 @@ class IngestSupportTest {
     }
 
     @Test
-    fun `playout clock re-anchors after a stall or a timestamp jump`() {
+    fun `playout clock re-anchors after a timestamp jump`() {
         val clock = PlayoutClock(latencyNs = 80_000_000L, resyncThresholdNs = 500_000_000L)
         clock.renderTimeNs(ptsUs = 0, nowNs = 0)
 
-        val afterStall = clock.renderTimeNs(ptsUs = 33_333, nowNs = 2_000_000_000L)
         val afterJump = clock.renderTimeNs(ptsUs = 90_000_000, nowNs = 2_010_000_000L)
 
-        assertEquals(2_080_000_000L, afterStall)
         assertEquals(2_090_000_000L, afterJump)
+    }
+
+    /** Replays the decoder output loop: a frame reaches the clock once it has arrived and the previous one was released. */
+    private fun playOut(clock: PlayoutClock, frames: List<Pair<Long, Long>>): List<Long> {
+        var freeAtNs = 0L
+        return frames.map { (ptsUs, arrivalNs) ->
+            val target = clock.renderTimeNs(ptsUs, maxOf(arrivalNs, freeAtNs))
+            freeAtNs = target + 2_000_000L
+            target
+        }
+    }
+
+    private val frameUs = 33_333L
+
+    @Test
+    fun `playout clock catches up after a stall that ends in a burst`() {
+        val clock = PlayoutClock(latencyNs = 80_000_000L, resyncThresholdNs = 500_000_000L)
+        // Frames 30..89 are captured during a 2 s Wi-Fi stall and all arrive when it ends.
+        val frames = (0 until 150).map { i ->
+            val liveArrivalNs = i * frameUs * 1000L
+            i * frameUs to if (i in 30..89) 89 * frameUs * 1000L else liveArrivalNs
+        }
+
+        val targets = playOut(clock, frames)
+
+        val delaysNs = frames.zip(targets).takeLast(30).map { (frame, target) -> target - frame.second }
+        assertEquals(List(30) { 80_000_000L }, delaysNs)
+    }
+
+    @Test
+    fun `playout clock re-anchors when timestamps stood still during a stall`() {
+        val clock = PlayoutClock(latencyNs = 80_000_000L, resyncThresholdNs = 500_000_000L)
+        // The publisher paused for 2 s and then goes on with the next timestamp.
+        val frames = (0 until 150).map { i ->
+            i * frameUs to i * frameUs * 1000L + if (i >= 30) 2_000_000_000L else 0L
+        }
+
+        val targets = playOut(clock, frames)
+
+        val delaysNs = frames.zip(targets).map { (frame, target) -> target - frame.second }
+        assertTrue("got $delaysNs", delaysNs.all { it in 0L..80_000_000L })
+        assertEquals(List(30) { 80_000_000L }, delaysNs.takeLast(30))
     }
 
     @Test

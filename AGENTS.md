@@ -108,9 +108,9 @@ adb shell screencap -p /sdcard/screen.png && adb pull /sdcard/screen.png /tmp/sc
 #   位置は縦画面用と横画面用で別々に保存される（編集中の向きの位置だけが変わる。サイズは共通）
 #   +/- ボタンでサイズ変更（テキスト: 8-60, 地図: 60-400dp）
 #   地図ウィジェットは上部に🔍ズーム操作ボタンあり
-#   「リセット」で全ウィジェットのサイズと、編集中の向きの位置を初期値に戻す
-#   「キャンセル」で今回の編集内容を破棄
-#   「完了」で編集内容を保存
+#   「Reset」で全ウィジェットのサイズと、編集中の向きの位置を初期値に戻す
+#   「Cancel」で今回の編集内容を破棄
+#   「Done」で編集内容を保存
 
 # 横画面のコントロールバー
 # 2列レイアウト: 左列にズームセレクター、右列にコントロールボタン（スクロール可能）
@@ -179,11 +179,11 @@ YouTube アカウント連携で配信する機能。Chrome Custom Tabs + PKCE O
 
 #### カメラ解像度・映像パイプライン
 - CameraX の `ResolutionSelector` で配信解像度以上の最も近い 16:9 解像度を自動選択（`FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER`）
-- カメラ解像度が設定解像度と異なる場合、I420 フレームを設定解像度にスケールしてからエンコード（`YuvUtils.scaleI420`）
+- 映像は CameraX の `Preview` → `GlStreamPipeline`（OpenGL ES）→ エンコーダの入力 Surface の順に流れる。カメラ解像度が設定解像度と異なる場合は、`GlStreamPipeline` が設定解像度のエンコーダ Surface へ拡大縮小して描画する
 - `setTargetRotation` で端末の向きに合わせた回転を適用（横画面では rotation=0）
-- エンコーダ初期化時に `inputFormat` から実際のカラーフォーマット・ストライド・スライスハイトを取得し、I420 → NV12 変換 + ストライドパディングを適用（実機 HW エンコーダ対応）
-- `Preview` と `ImageAnalysis` に同じ `ResolutionSelector` を適用し、プレビューと配信映像のアスペクト比を一致させる
-- ウィジェットオーバーレイは `screenDensity` を使って Compose UI と YUV フレーム上の描画サイズを一致させる
+- エンコーダは `COLOR_FormatSurface` で初期化し、`createInputSurface()` で得た Surface を `GlStreamPipeline.attachEncoderSurfaceSync()` に渡す（`StreamingEngine.setupVideoEncoderForSurface()`）
+- CameraX にバインドするのは `Preview` だけ。`Preview` の出力先は `GlStreamPipeline.prepareCameraSurface()` の Surface で、画面のプレビューと配信映像は同じカメラ映像から描画される
+- ウィジェットオーバーレイは `screenDensity` を使って Compose UI と配信映像上の描画サイズを一致させる
 - 実際のエンコード解像度は配信中の左上情報表示に表示される
 - エミュレータのカメラは 16:9 で最大 1280x720。実機では設定解像度（720p/1080p/4K）に応じた解像度が選択される
 
@@ -197,8 +197,8 @@ Streams 一覧から OAuth ストリームを編集 (Edit アイコン) する�
 #### アダプティブ品質
 
 `StreamEditScreen` の「アダプティブ品質」スイッチで有効化。
-`StreamingEngine` が接続品質を監視し、POOR が 3 秒続くと解像度を 1 ステップ下げる（1080p→720p→480p）。
-GOOD が 10 秒続くと 1 ステップ上げる。`StreamState.adaptiveStepDown` でステップダウン数を公開（UI に `▼` 表示）。
+`StreamingEngine` が 1 秒ごとに接続品質を判定し、POOR が 3 秒続くと映像ビットレートを 0.75 倍に下げる（下限は設定ビットレートの 40%）。解像度は変えない。
+GOOD が 10 秒続くと 1.5 倍に上げ、設定ビットレートに達したら元に戻る。`StreamState.adaptiveBitrateKbps` で下げた後のビットレートを公開（UI に `▼ 3750kbps` のように表示。下げていない間は 0 で非表示）。
 
 #### 関連ファイル
 
@@ -208,14 +208,14 @@ GOOD が 10 秒続くと 1 ステップ上げる。`StreamState.adaptiveStepDown
 - `StreamWizardScreen.kt` — ウィザード UI（認証/配信枠設定ステップ）
 - `StreamEditScreen.kt` — ストリーム編集（YouTube アカウント切り替え、アダプティブ品質スイッチ）
 - `StreamConfig.kt` — `AuthType.YOUTUBE_OAUTH` / `YouTubePrivacy` enum
-- `StreamingEngine.kt` — アダプティブ品質制御、`buildResolutionSteps()`、`reinitVideoEncoder()`
+- `StreamingEngine.kt` — アダプティブ品質制御、`applyRequestedVideoBitrate()`、`resolveRequestedVideoBitrateKbps()`
 
 ### 未確認機能
 
 #### 動作確認予定
 - [ ] RTMPS 配信（Twitch 等）
-- [ ] SRT 配信
-- [ ] RIST 配信
+- [ ] SRT 配信（未実装。配信開始時に「SRT 配信はまだ実装されていません。」で拒否される）
+- [ ] RIST 配信（未実装。配信開始時に「RIST 配信はまだ実装されていません。」で拒否される）
 - [ ] ストリームキー方式での配信
 - [ ] H.265 (HEVC) エンコード
 - [ ] 4K 解像度での配信
@@ -263,6 +263,23 @@ ffmpeg -listen 1 -i rtmp://0.0.0.0:1935/stream/test -c copy -f null -
 # 3. 数秒後に同じ ffmpeg コマンドを再実行
 # 4. adb logcat -d -s "StreamingEngine:*" "RtmpConnection:*" で再接続ログを確認
 # 5. 画面左上に `Reconnecting (n/x)` が表示されることを確認
+```
+
+### RTMP 受信（RTMP Receive）の確認
+
+カメラの代わりに、端末内の RTMP サーバーで受けた映像を配信映像にする機能。
+
+```bash
+# 1. Settings > Camera > Video Source を RTMP Receive にする
+#    Audio Source が Microphone のときは自動で RTMP に切り替わる
+# 2. 画面中央のパネルに表示される受信 URL を確認する
+#    既定のポートは 1935（Settings > Camera > RTMP Receive Port で変更可）
+#    app 名とストリームキーは何でも受け付ける
+# 3. 端末と同じネットワークのホストから送信する
+ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -c:v libx264 -g 60 -c:a aac -f flv rtmp://<端末のIP>:1935/live/stream
+
+# 受信・デコードのログ
+adb logcat -d -s "RtmpIngest:*" "RtmpIngestDecoder:*"
 ```
 
 ### テストサイクル（一連の流れ）

@@ -70,6 +70,7 @@ internal abstract class QueuedDecoder(
     private val codec: MediaCodec,
     private val requireKeyFrame: Boolean,
     private val selected: SelectedCodec?,
+    private val log: IngestLogger = AndroidIngestLogger,
 ) : IngestDecoder {
     override val codecLabel: String? get() = selected?.label
 
@@ -96,7 +97,7 @@ internal abstract class QueuedDecoder(
             waitingForKeyFrame = false
         }
         if (!queue.offer(sample)) {
-            Log.w(TAG, "$name queue overflow, dropping until next key frame")
+            log.warn("$name queue overflow, dropping until next key frame")
             queue.clear()
             waitingForKeyFrame = requireKeyFrame
             if (!requireKeyFrame) queue.offer(sample)
@@ -125,9 +126,13 @@ internal abstract class QueuedDecoder(
     }
 
     private fun inputLoop() {
+        // Frames after a dropped one refer to it, so they are skipped up to the next key frame.
+        var skipToKeyFrame = false
         try {
             while (running) {
                 val sample = queue.poll(50, TimeUnit.MILLISECONDS) ?: continue
+                if (skipToKeyFrame && !sample.isKeyFrame) continue
+                skipToKeyFrame = false
                 var index = -1
                 while (running && index < 0) {
                     index = codec.dequeueInputBuffer(10_000)
@@ -136,8 +141,9 @@ internal abstract class QueuedDecoder(
                 val buffer = codec.getInputBuffer(index) ?: continue
                 buffer.clear()
                 if (sample.data.size > buffer.capacity()) {
-                    Log.w(TAG, "$name sample ${sample.data.size}B exceeds input buffer ${buffer.capacity()}B")
+                    log.warn("$name sample ${sample.data.size}B exceeds input buffer ${buffer.capacity()}B")
                     codec.queueInputBuffer(index, 0, 0, sample.presentationTimeUs, 0)
+                    skipToKeyFrame = requireKeyFrame
                     continue
                 }
                 buffer.put(sample.data)
@@ -166,7 +172,7 @@ internal abstract class QueuedDecoder(
     }
 
     private fun fail(e: Throwable) {
-        Log.e(TAG, "$name decoder failed", e)
+        log.error("$name decoder failed", e)
         failure = e
     }
 
@@ -175,7 +181,6 @@ internal abstract class QueuedDecoder(
     protected abstract fun onOutputBuffer(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo)
 
     companion object {
-        private const val TAG = "RtmpIngestDecoder"
         private const val QUEUE_CAPACITY = 90
         const val MAX_INPUT_SIZE = 4 * 1024 * 1024
     }

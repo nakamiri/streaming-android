@@ -127,8 +127,10 @@ class AudioCapture(
                         )
                     }
                     framesCaptured += frameAlignedRead / BYTES_PER_FRAME
-                } else if (read < 0 && read != AudioRecord.ERROR_INVALID_OPERATION) {
-                    Log.w(TAG, "AudioRecord read failed: $read")
+                } else if (read < 0) {
+                    if (read != AudioRecord.ERROR_INVALID_OPERATION) Log.w(TAG, "AudioRecord read failed: $read")
+                    // A failed read returns at once; without a pause this loop would spin.
+                    delay(READ_ERROR_BACKOFF_MS)
                 }
             }
         }
@@ -230,6 +232,7 @@ class AudioCapture(
         private const val DEFAULT_BUFFER_SIZE_BYTES = 4096
         private const val TEST_TONE_CHUNK_BYTES = 2048
         private const val MICROS_PER_SECOND = 1_000_000L
+        private const val READ_ERROR_BACKOFF_MS = 100L
         private const val MILLIS_PER_SECOND = 1000L
         private const val DEFAULT_TONE_FREQUENCY_HZ = 1000
         private const val MIN_TONE_FREQUENCY_HZ = 220
