@@ -605,12 +605,12 @@ class StreamingEngine {
                 videoHeight = config.resolution.height,
                 sampleRate = 44100,
                 stereo = sessionAudioChannels == 2,
+                fps = config.fps,
             )
             StreamProtocol.SRT -> SrtConnection(url, config.srtLatency)
             StreamProtocol.RIST -> throw UnsupportedOperationException("RIST 配信はまだ実装されていません。")
         }
     }
-                fps = config.fps,
 
     private fun buildStreamUrl(config: StreamConfig): String {
         val base = config.url.trimEnd('/')
@@ -703,8 +703,12 @@ class StreamingEngine {
                 lastBytes = bytesNow
                 val bitrateKbps = ((bytesDelta * 8) / 1000).toInt()
                 val fps = videoFramesSentThisSecond.getAndSet(0)
-                val dropped = videoFramesDroppedThisSecond.getAndSet(0) +
-                    glPipeline.framesDropped.getAndSet(0)
+                val sendDropped = videoFramesDroppedThisSecond.getAndSet(0)
+                val renderDropped = glPipeline.framesDropped.getAndSet(0)
+                val dropped = sendDropped + renderDropped
+                if (dropped > 0) {
+                    Log.w(TAG, "Dropped frames in the last second: send=$sendDropped render=$renderDropped (sent $fps)")
+                }
 
                 val ratio = if (configuredBitrateKbps > 0) {
                     bitrateKbps.toFloat() / configuredBitrateKbps
@@ -944,11 +948,11 @@ class StreamingEngine {
         private const val NORMAL_PREVIEW_FPS_WHILE_ENCODING = 30
         private const val THERMAL_PREVIEW_FPS_WHILE_ENCODING = 15
         private const val SYNC_FRAME_REQUEST_INTERVAL_NS = 500_000_000L
+        private const val AUDIO_LEVEL_INTERVAL_NS = 100_000_000L
         private const val AUDIO_SAMPLE_RATE = 44_100
         private const val AUDIO_PCM_BYTES_PER_SAMPLE = 2
         private const val AUDIO_AAC_SAMPLES_PER_FRAME = 1024
         private const val AUDIO_AAC_FRAME_BYTES = AUDIO_AAC_SAMPLES_PER_FRAME * AUDIO_PCM_BYTES_PER_SAMPLE
-        private const val AUDIO_LEVEL_INTERVAL_NS = 100_000_000L
     }
 }
 

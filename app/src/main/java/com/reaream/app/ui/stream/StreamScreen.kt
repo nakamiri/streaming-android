@@ -1008,6 +1008,7 @@ fun CameraPreview(
                     )
                     .build()
                 val targetFpsRange = findTargetFpsRange(cameraManager, useFrontCamera, fps)
+                android.util.Log.i("CameraPreview", "Target fps range for $fps fps: $targetFpsRange")
                 val stabilizationSupport = getVideoStabilizationSupport(cameraManager, useFrontCamera)
                 val stabilizationRequest = resolveVideoStabilizationRequest(stabilizationMode, stabilizationSupport)
                 val fallbackRotation = findCameraPreviewRotation(cameraManager, useFrontCamera, displayRotation)
