@@ -68,4 +68,44 @@ class StreamScreenTest {
 
         assertEquals(toggled, widgetsToShow(toggled, editing = null, pendingSave = pending))
     }
+
+    private fun layout(
+        screenLandscape: Boolean,
+        encoded: Pair<Int, Int> = 0 to 0,
+        videoFromRtmp: Boolean = false,
+        received: Pair<Int, Int> = 0 to 0,
+    ) = widgetLayoutIsLandscape(
+        screenLandscape, encoded.first, encoded.second, videoFromRtmp, received.first, received.second,
+    )
+
+    @Test
+    fun `camera widgets follow the screen before a stream starts`() {
+        assertFalse(layout(screenLandscape = false))
+        assertTrue(layout(screenLandscape = true))
+    }
+
+    @Test
+    fun `widgets follow the encoded frame while live`() {
+        assertTrue(layout(screenLandscape = false, encoded = 1920 to 1080))
+        assertFalse(layout(screenLandscape = true, encoded = 1080 to 1920))
+    }
+
+    @Test
+    fun `RTMP receive on an upright phone uses the same layout before and after the stream starts`() {
+        val before = layout(screenLandscape = false, videoFromRtmp = true, received = 1920 to 1080)
+        val live = layout(screenLandscape = false, encoded = 1920 to 1080, videoFromRtmp = true, received = 1920 to 1080)
+
+        assertTrue(before)
+        assertEquals(before, live)
+    }
+
+    @Test
+    fun `RTMP receive is laid out as landscape until a picture arrives`() {
+        assertTrue(layout(screenLandscape = false, videoFromRtmp = true))
+    }
+
+    @Test
+    fun `an upright RTMP picture gets the portrait layout`() {
+        assertFalse(layout(screenLandscape = true, videoFromRtmp = true, received = 1080 to 1920))
+    }
 }

@@ -253,4 +253,25 @@ class StreamingEngineTest {
         assertEquals(7, updated.reconnectMaxAttempts)
         assertEquals("retrying", updated.error)
     }
+
+    @Test
+    fun `a 60 fps camera stream is held to 30 fps at the low frame rate level`() {
+        assertEquals(30, thermalCaptureFpsLimit(ThermalLevel.LOW_FPS, externalSource = false, configuredFps = 60))
+    }
+
+    @Test
+    fun `the camera is not limited below the low frame rate level`() {
+        assertEquals(0, thermalCaptureFpsLimit(ThermalLevel.NORMAL, externalSource = false, configuredFps = 60))
+        assertEquals(0, thermalCaptureFpsLimit(ThermalLevel.REDUCED, externalSource = false, configuredFps = 60))
+    }
+
+    @Test
+    fun `video received over RTMP is never limited`() {
+        assertEquals(0, thermalCaptureFpsLimit(ThermalLevel.LOW_FPS, externalSource = true, configuredFps = 60))
+    }
+
+    @Test
+    fun `a stream at 30 fps or less has nothing to limit`() {
+        assertEquals(0, thermalCaptureFpsLimit(ThermalLevel.LOW_FPS, externalSource = false, configuredFps = 30))
+    }
 }

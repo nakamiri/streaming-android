@@ -139,6 +139,29 @@ class StreamingServiceTest {
     }
 
     @Test
+    fun `the CPU is kept awake while the service is in the foreground`() {
+        send(StreamingService.ACTION_START)
+
+        assertTrue(org.robolectric.shadows.ShadowPowerManager.getLatestWakeLock().isHeld)
+    }
+
+    @Test
+    fun `the wake lock is released when the stream stops`() {
+        send(StreamingService.ACTION_START)
+        send(StreamingService.ACTION_STOP)
+
+        assertFalse(org.robolectric.shadows.ShadowPowerManager.getLatestWakeLock().isHeld)
+    }
+
+    @Test
+    fun `the wake lock is released when the service is destroyed while live`() {
+        send(StreamingService.ACTION_START)
+        controller.destroy()
+
+        assertFalse(org.robolectric.shadows.ShadowPowerManager.getLatestWakeLock().isHeld)
+    }
+
+    @Test
     fun `service asks not to be restarted after its process is killed`() {
         assertEquals(Service.START_NOT_STICKY, send(StreamingService.ACTION_START))
         assertEquals(Service.START_NOT_STICKY, send(StreamingService.ACTION_UPDATE_INFO))

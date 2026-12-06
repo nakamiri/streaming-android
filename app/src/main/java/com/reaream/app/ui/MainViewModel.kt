@@ -644,6 +644,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             thermalStatusListener?.let { getApplication<Application>().getSystemService(PowerManager::class.java).removeThermalStatusListener(it) }
         }
         super.onCleared()
+        // While live the camera is bound to a lifecycle of its own, which the activity's end does not stop.
+        val cameraProvider = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(getApplication<Application>())
+        cameraProvider.addListener(
+            { try { cameraProvider.get().unbindAll() } catch (_: Exception) {} },
+            androidx.core.content.ContextCompat.getMainExecutor(getApplication()),
+        )
         stopStreamingResources()
         rtmpIngest.stop()
         streamingEngine.release()

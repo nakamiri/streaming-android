@@ -181,13 +181,14 @@ fun StreamScreen(
     val previewHeight = if (streamState.videoHeight > 0) streamState.videoHeight else fallbackHeight
     val safeAspect = computeVideoAspectRatio(previewWidth, previewHeight, isLandscape)
     // The encoder's frame can differ from the screen (RTMP receive with the phone upright).
-    val widgetsLandscape = when {
-        streamState.isStreaming && streamState.videoWidth > 0 && streamState.videoHeight > 0 ->
-            com.reaream.app.data.model.isLandscapeFrame(streamState.videoWidth, streamState.videoHeight)
-        // Before going live, lay the widgets out for the frame the stream will have: it follows the received picture.
-        videoFromRtmp -> rtmpIngestStatus.videoHeight <= rtmpIngestStatus.videoWidth
-        else -> isLandscape
-    }
+    val widgetsLandscape = widgetLayoutIsLandscape(
+        screenLandscape = isLandscape,
+        encodedWidth = if (streamState.isStreaming) streamState.videoWidth else 0,
+        encodedHeight = if (streamState.isStreaming) streamState.videoHeight else 0,
+        videoFromRtmp = videoFromRtmp,
+        receivedWidth = rtmpIngestStatus.videoWidth,
+        receivedHeight = rtmpIngestStatus.videoHeight,
+    )
     val compactEditButtons = shouldUseCompactWidgetEditButtons(
         isLandscape = isLandscape,
         screenWidthDp = configuration.screenWidthDp,
@@ -1003,16 +1004,37 @@ fun CameraPreview(
     DisposableEffect(lifecycleOwner, engine) {
         var live = engine.state.value.let { it.isStreaming || it.isConnecting }
         fun screenStarted() = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        // Recomposition stops with the activity, so in the background a thermal limit goes straight to the bound camera.
+        var backgroundFpsLimit = 0
+        fun applyBackgroundFpsLimit(limit: Int) {
+            if (limit == backgroundFpsLimit) return
+            backgroundFpsLimit = limit
+            val camera = cameraInstance ?: return
+            val control = androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl)
+            if (limit > 0) {
+                control.setCaptureRequestOptions(
+                    androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(limit, limit))
+                        .build(),
+                )
+            } else {
+                control.clearCaptureRequestOptions()
+            }
+            Log.i("CameraPreview", "Background capture fps limit: $limit")
+        }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             // A destroyed activity must not leave the camera running behind it.
             val destroyed = event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
             streamCameraLifecycle.update(screenStarted(), live && !destroyed)
+            // Back on screen the camera is bound again with the limit, which the direct option would override.
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) applyBackgroundFpsLimit(0)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         val liveJob = lifecycleOwner.lifecycleScope.launch {
             engine.state.collect { state ->
                 live = state.isStreaming || state.isConnecting
                 streamCameraLifecycle.update(screenStarted(), live)
+                if (!screenStarted()) applyBackgroundFpsLimit(state.captureFpsLimit)
             }
         }
         onDispose {
@@ -1276,6 +1298,24 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/**
+ * Whether widgets use their landscape positions. They follow the frame being encoded; before a stream starts they
+ * follow the frame it will have, so they stay put when it does: the received picture for RTMP receive
+ * (landscape until one arrives), the screen for the camera.
+ */
+internal fun widgetLayoutIsLandscape(
+    screenLandscape: Boolean,
+    encodedWidth: Int,
+    encodedHeight: Int,
+    videoFromRtmp: Boolean,
+    receivedWidth: Int,
+    receivedHeight: Int,
+): Boolean = when {
+    encodedWidth > 0 && encodedHeight > 0 -> com.reaream.app.data.model.isLandscapeFrame(encodedWidth, encodedHeight)
+    videoFromRtmp -> receivedHeight <= receivedWidth
+    else -> screenLandscape
 }
 
 internal fun shouldUseCompactWidgetEditButtons(

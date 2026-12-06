@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.reaream.app.MainActivity
 import com.reaream.app.R
@@ -35,6 +36,9 @@ class StreamingService : Service() {
     private var latestSettings: AppSettings? = null
     private var statusText: String = ""
 
+    // With the screen off the CPU may sleep; a stream fed over RTMP has no camera to keep the device awake.
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> startForegroundWithNotification()
@@ -52,6 +56,7 @@ class StreamingService : Service() {
                 statusText = ""
                 settingsJob?.cancel()
                 settingsJob = null
+                releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -75,6 +80,7 @@ class StreamingService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         inForeground = true
+        acquireWakeLock()
 
         if (settingsJob == null) {
             settingsJob = serviceScope.launch {
@@ -94,7 +100,25 @@ class StreamingService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun acquireWakeLock() {
+        if (wakeLock != null) return
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "reaream:streaming")
+            .apply {
+                setReferenceCounted(false)
+                // A stream has no fixed length; the lock is released when the stream stops or the service dies.
+                @Suppress("WakelockTimeout")
+                acquire()
+            }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+    }
+
     override fun onDestroy() {
+        releaseWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }

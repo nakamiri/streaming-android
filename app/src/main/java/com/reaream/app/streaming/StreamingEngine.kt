@@ -253,15 +253,14 @@ class StreamingEngine {
             adaptiveBitrateKbps = currentAdaptiveBitrateKbps,
             thermalMitigationEnabled = enabled,
             thermalMitigationAutomatic = level != ThermalLevel.NORMAL,
-            captureFpsLimit = if (isCaptureFpsLimited(level)) THERMAL_CAPTURE_FPS else 0,
+            captureFpsLimit = thermalCaptureFpsLimit(level, glPipeline.isExternalSourceMode, currentConfig?.fps ?: 0),
         ) }
         Log.i(TAG, "Thermal mitigation ${if (enabled) "enabled" else "disabled"} (manual=$manualThermalMitigation level=$level)")
     }
 
     /** Only the camera can be slowed down: video received over RTMP arrives at the sender's rate. */
     private fun isCaptureFpsLimited(level: ThermalLevel): Boolean =
-        level == ThermalLevel.LOW_FPS && !glPipeline.isExternalSourceMode &&
-            (currentConfig?.fps ?: 0) > THERMAL_CAPTURE_FPS
+        thermalCaptureFpsLimit(level, glPipeline.isExternalSourceMode, currentConfig?.fps ?: 0) > 0
 
     private fun updateThermalLevel() {
         val status = deviceThermalStatus
@@ -996,7 +995,6 @@ class StreamingEngine {
         private const val TAG = "StreamingEngine"
         private const val NORMAL_PREVIEW_FPS_WHILE_ENCODING = 30
         private const val THERMAL_PREVIEW_FPS_WHILE_ENCODING = 15
-        private const val THERMAL_CAPTURE_FPS = 30
         private const val KEY_FRAME_INTERVAL_SECONDS = 2
         private const val THERMAL_RELEASE_HOLD_NS = 60_000_000_000L
         private const val SYNC_FRAME_REQUEST_INTERVAL_NS = 500_000_000L
@@ -1064,6 +1062,12 @@ internal class PcmFrameBuffer(
 internal fun audioSamplesToDurationUs(samples: Int): Long {
     return samples * 1_000_000L / 44_100L
 }
+
+internal const val THERMAL_CAPTURE_FPS = 30
+
+/** Capture frame rate to hold the camera to at [level], or 0 for no limit. */
+internal fun thermalCaptureFpsLimit(level: ThermalLevel, externalSource: Boolean, configuredFps: Int): Int =
+    if (level == ThermalLevel.LOW_FPS && !externalSource && configuredFps > THERMAL_CAPTURE_FPS) THERMAL_CAPTURE_FPS else 0
 
 internal fun resolveRequestedVideoBitrateKbps(
     configuredBitrateKbps: Int,
