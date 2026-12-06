@@ -367,90 +367,27 @@ fun StreamScreen(
             )
         }
 
-        // Widget edit mode buttons (reset/done)
         if (widgetEditMode) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            ) {
-                if (compactEditButtons) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                    ) {
-                        CompactEditHint(label = "Reset", modifier = Modifier.weight(1f))
-                        CompactEditHint(label = "Cancel", modifier = Modifier.weight(1f))
-                        CompactEditHint(label = "Done", modifier = Modifier.weight(1f))
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    androidx.compose.material3.Button(
-                        onClick = {
-                            updateEditingWidgets(currentWidgets.withDefaultLayout(widgetsLandscape))
-                        },
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF666666),
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Reset",
-                            modifier = Modifier.size(18.dp),
-                        )
-                        if (!compactEditButtons) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Reset", fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
-                        }
-                    }
-                    androidx.compose.material3.Button(
-                        onClick = ::cancelWidgetEdit,
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF444444),
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Cancel",
-                            modifier = Modifier.size(18.dp),
-                        )
-                        if (!compactEditButtons) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Cancel", fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
-                        }
-                    }
-                    androidx.compose.material3.Button(
-                        onClick = ::finishWidgetEdit,
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFFC107),
-                            contentColor = Color.Black,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Check,
-                            contentDescription = "Done",
-                            modifier = Modifier.size(18.dp),
-                        )
-                        if (!compactEditButtons) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Done", fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
-                        }
-                    }
-                }
-            }
+            WidgetEditBar(
+                // Landscape: on the end side, where the control bar was, so widgets along the bottom stay reachable.
+                vertical = isLandscape,
+                compact = compactEditButtons,
+                onReset = { updateEditingWidgets(currentWidgets.withDefaultLayout(widgetsLandscape)) },
+                onCancel = ::cancelWidgetEdit,
+                onDone = ::finishWidgetEdit,
+                modifier = if (isLandscape) {
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical))
+                        .padding(end = 8.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
+                },
+            )
         }
 
         // Error message
@@ -1341,6 +1278,87 @@ internal fun widgetLayoutIsLandscape(
     encodedWidth > 0 && encodedHeight > 0 -> com.reaream.app.data.model.isLandscapeFrame(encodedWidth, encodedHeight)
     videoFromRtmp -> receivedHeight <= receivedWidth
     else -> screenLandscape
+}
+
+@Composable
+private fun WidgetEditBar(
+    vertical: Boolean,
+    compact: Boolean,
+    onReset: () -> Unit,
+    onCancel: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (vertical) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = modifier.width(72.dp),
+        ) {
+            WidgetEditButton("Reset", Icons.Filled.Refresh, Color(0xFF666666), Color.White, showLabel = false, onReset, Modifier.fillMaxWidth())
+            CompactEditHint(label = "Reset")
+            Spacer(modifier = Modifier.height(10.dp))
+            WidgetEditButton("Cancel", Icons.Filled.Close, Color(0xFF444444), Color.White, showLabel = false, onCancel, Modifier.fillMaxWidth())
+            CompactEditHint(label = "Cancel")
+            Spacer(modifier = Modifier.height(10.dp))
+            WidgetEditButton("Done", Icons.Filled.Check, Color(0xFFFFC107), Color.Black, showLabel = false, onDone, Modifier.fillMaxWidth())
+            CompactEditHint(label = "Done")
+        }
+        return
+    }
+    Column(modifier = modifier) {
+        if (compact) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+            ) {
+                CompactEditHint(label = "Reset", modifier = Modifier.weight(1f))
+                CompactEditHint(label = "Cancel", modifier = Modifier.weight(1f))
+                CompactEditHint(label = "Done", modifier = Modifier.weight(1f))
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            WidgetEditButton("Reset", Icons.Filled.Refresh, Color(0xFF666666), Color.White, !compact, onReset, Modifier.weight(1f))
+            WidgetEditButton("Cancel", Icons.Filled.Close, Color(0xFF444444), Color.White, !compact, onCancel, Modifier.weight(1f))
+            WidgetEditButton("Done", Icons.Filled.Check, Color(0xFFFFC107), Color.Black, !compact, onDone, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun WidgetEditButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    showLabel: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    androidx.compose.material3.Button(
+        onClick = onClick,
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+        ),
+        contentPadding = if (showLabel) {
+            androidx.compose.material3.ButtonDefaults.ContentPadding
+        } else {
+            androidx.compose.foundation.layout.PaddingValues(0.dp)
+        },
+        modifier = modifier,
+    ) {
+        Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(18.dp))
+        if (showLabel) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(label, fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+        }
+    }
 }
 
 /**
