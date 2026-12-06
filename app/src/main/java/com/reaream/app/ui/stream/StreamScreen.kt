@@ -179,7 +179,6 @@ fun StreamScreen(
     val fallbackHeight = settings.currentStream.resolution.height
     val previewWidth = if (streamState.videoWidth > 0) streamState.videoWidth else fallbackWidth
     val previewHeight = if (streamState.videoHeight > 0) streamState.videoHeight else fallbackHeight
-    val safeAspect = computeVideoAspectRatio(previewWidth, previewHeight, isLandscape)
     // The encoder's frame can differ from the screen (RTMP receive with the phone upright).
     val widgetsLandscape = widgetLayoutIsLandscape(
         screenLandscape = isLandscape,
@@ -188,6 +187,12 @@ fun StreamScreen(
         videoFromRtmp = videoFromRtmp,
         receivedWidth = rtmpIngestStatus.videoWidth,
         receivedHeight = rtmpIngestStatus.videoHeight,
+    )
+    // RTMP receive: the preview takes the shape of the stream's frame, so widgets sit where viewers see them.
+    val safeAspect = computeVideoAspectRatio(
+        previewWidth,
+        previewHeight,
+        isLandscape = if (videoFromRtmp) widgetsLandscape else isLandscape,
     )
     val compactEditButtons = shouldUseCompactWidgetEditButtons(
         isLandscape = isLandscape,
