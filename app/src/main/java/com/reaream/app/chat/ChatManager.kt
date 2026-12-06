@@ -92,22 +92,34 @@ class ChatManager(
                 synchronized(lock) {
                     if (session != mySession) return
                     logError("Twitch chat error", t)
-                    _isConnected.value = false
-                    reconnectJob = scope.launch {
-                        delay(reconnectDelayMs)
-                        synchronized(lock) {
-                            if (session == mySession) openTwitch(channel, mySession)
-                        }
-                    }
+                    scheduleReconnect(channel, mySession)
                 }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                // OkHttp reports onClosed only after this side has closed too; it rejects echoing codes like 1005.
+                webSocket.close(1000, null)
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (!isCurrent(mySession)) return
-                _isConnected.value = false
-                Log.i(TAG, "Twitch chat disconnected: $reason")
+                synchronized(lock) {
+                    if (session != mySession) return
+                    scheduleReconnect(channel, mySession)
+                }
             }
         })
+    }
+
+    // Call with the lock held, for the current session only.
+    private fun scheduleReconnect(channel: String, mySession: Int) {
+        _isConnected.value = false
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(reconnectDelayMs)
+            synchronized(lock) {
+                if (session == mySession) openTwitch(channel, mySession)
+            }
+        }
     }
 
     private fun isCurrent(mySession: Int): Boolean = synchronized(lock) { session == mySession }

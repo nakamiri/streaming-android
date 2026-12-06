@@ -1,5 +1,6 @@
 package com.reaream.app.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,25 +22,29 @@ fun ChatSettingsScreen(
     onBack: () -> Unit,
     onUpdate: (ChatSettings) -> Unit,
 ) {
-    var twitchChannel by remember(chat) { mutableStateOf(chat.twitchChannelName) }
-    var youtubeVideoId by remember(chat) { mutableStateOf(chat.youtubeVideoId) }
-    var fontSize by remember(chat) { mutableStateOf(chat.fontSize.toString()) }
+    // Not keyed on chat: saving the switch would otherwise reset text typed but not yet saved.
+    var twitchChannel by remember { mutableStateOf(chat.twitchChannelName) }
+    var youtubeVideoId by remember { mutableStateOf(chat.youtubeVideoId) }
+    var fontSize by remember { mutableStateOf(chat.fontSize.toString()) }
+    val edited = {
+        chat.copy(
+            twitchChannelName = twitchChannel.trim(),
+            youtubeVideoId = youtubeVideoId.trim(),
+            fontSize = (fontSize.toIntOrNull() ?: 14).coerceIn(8, 48),
+        )
+    }
+    val saveAndBack = {
+        onUpdate(edited())
+        onBack()
+    }
+    BackHandler(onBack = saveAndBack)
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Chat") },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        onUpdate(
-                            chat.copy(
-                                twitchChannelName = twitchChannel,
-                                youtubeVideoId = youtubeVideoId,
-                                fontSize = fontSize.toIntOrNull() ?: 14,
-                            )
-                        )
-                        onBack()
-                    }) {
+                    IconButton(onClick = saveAndBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -58,7 +63,7 @@ fun ChatSettingsScreen(
                 title = "Enable Chat",
                 subtitle = "Show chat overlay during streaming",
                 checked = chat.enabled,
-                onCheckedChange = { onUpdate(chat.copy(enabled = it)) },
+                onCheckedChange = { onUpdate(edited().copy(enabled = it)) },
             )
 
             Text("Twitch", style = MaterialTheme.typography.titleMedium)

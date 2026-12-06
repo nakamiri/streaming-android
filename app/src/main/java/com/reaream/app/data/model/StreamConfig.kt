@@ -19,9 +19,11 @@ data class StreamConfig(
     val autoReconnectDelaySeconds: Int = DEFAULT_AUTO_RECONNECT_DELAY_SECONDS,
     val srtLatency: Int = 2000,
     val authType: AuthType = AuthType.STREAM_KEY,
+    // Unused: every stream uses the signed-in account, YouTubeAuthManager.account.
     val youtubeChannelId: String = "",
     val youtubeChannelName: String = "",
     val youtubeBroadcastTitle: String = "",
+    val youtubeBroadcastId: String = "",
     val youtubePrivacy: YouTubePrivacy = YouTubePrivacy.UNLISTED,
     val youtubeLatency: YouTubeLatency = YouTubeLatency.NORMAL,
     val youtubeAutoStart: Boolean = true,
@@ -41,10 +43,13 @@ fun Int.clampAutoReconnectAttempts(): Int =
 fun Int.clampAutoReconnectDelaySeconds(): Int =
     coerceIn(MIN_AUTO_RECONNECT_DELAY_SECONDS, MAX_AUTO_RECONNECT_DELAY_SECONDS)
 
+val VIDEO_BITRATE_KBPS_LIMITS = 100..100_000
+val AUDIO_BITRATE_KBPS_LIMITS = 32..320
+
 /** Numbers typed into the stream form, kept inside what the encoders can be configured with. */
 fun StreamConfig.withEncoderLimits(): StreamConfig = copy(
-    videoBitrate = videoBitrate.coerceIn(100, 100_000),
-    audioBitrate = audioBitrate.coerceIn(32, 320),
+    videoBitrate = videoBitrate.coerceIn(VIDEO_BITRATE_KBPS_LIMITS),
+    audioBitrate = audioBitrate.coerceIn(AUDIO_BITRATE_KBPS_LIMITS),
     fps = fps.coerceIn(1, 60),
     srtLatency = srtLatency.coerceIn(0, 10_000),
 )
@@ -100,3 +105,16 @@ fun StreamConfig.startValidationError(): String? = when {
         "RTMP/RTMPS 配信は現在 H.264 のみサポートしています。"
     else -> null
 }
+
+/** What stops a stream from being saved: everything that would stop it from starting. */
+fun StreamConfig.saveValidationError(): String? {
+    // An account-linked stream gets its URL from YouTube at start, so a blank one is not a mistake.
+    val urlFilledAtStart = authType == AuthType.YOUTUBE_OAUTH && url.isBlank()
+    return (if (urlFilledAtStart) copy(url = YOUTUBE_RTMP_URL) else this).startValidationError()
+}
+
+const val YOUTUBE_RTMP_URL = "rtmp://a.rtmp.youtube.com/live2"
+
+/** What stops an edited stream from being saved; a blank URL is allowed so a stream can be filled in later. */
+fun StreamConfig.editValidationError(): String? =
+    (if (url.isBlank()) copy(url = YOUTUBE_RTMP_URL) else this).startValidationError()

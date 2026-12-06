@@ -17,7 +17,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.net.Uri
+import com.reaream.app.data.YouTubeAccount
 import com.reaream.app.data.YouTubeAuthManager
+import com.reaream.app.data.youtubeChannelLabel
 import com.reaream.app.data.model.*
 import com.reaream.app.ui.Screen
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,15 +34,18 @@ fun StreamEditScreen(
     onBack: () -> Unit,
     onSave: (Int, StreamConfig) -> Unit,
     youtubeAuthManager: YouTubeAuthManager? = null,
+    youtubeAccount: YouTubeAccount? = null,
     oauthCallback: SharedFlow<Uri>? = null,
     onSignOutYouTube: (() -> Unit)? = null,
 ) {
     val stream = settings.streams.getOrElse(streamIndex) { StreamConfig() }
 
+    var saveError by remember { mutableStateOf<String?>(null) }
     var name by remember(stream) { mutableStateOf(stream.name) }
     var url by remember(stream) { mutableStateOf(stream.url) }
     var streamKey by remember(stream) { mutableStateOf(stream.streamKey) }
     var protocol by remember(stream) { mutableStateOf(stream.protocol) }
+    var authType by remember(stream) { mutableStateOf(stream.authType) }
     var videoBitrate by remember(stream) { mutableStateOf(stream.videoBitrate.toString()) }
     var audioBitrate by remember(stream) { mutableStateOf(stream.audioBitrate.toString()) }
     var resolution by remember(stream) { mutableStateOf(stream.resolution) }
@@ -59,9 +64,9 @@ fun StreamEditScreen(
     var youtubeLatency by remember(stream) { mutableStateOf(stream.youtubeLatency) }
     var youtubeAutoStart by remember(stream) { mutableStateOf(stream.youtubeAutoStart) }
     var youtubeAutoStop by remember(stream) { mutableStateOf(stream.youtubeAutoStop) }
+    var youtubeBroadcastId by remember(stream) { mutableStateOf(stream.youtubeBroadcastId) }
 
     // YouTube OAuth state (only relevant when authType == YOUTUBE_OAUTH)
-    var channelName by remember { mutableStateOf(youtubeAuthManager?.getChannelName() ?: stream.youtubeChannelName) }
     var isAuthenticating by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -72,7 +77,6 @@ fun StreamEditScreen(
             isAuthenticating = true
             val success = youtubeAuthManager?.handleRedirect(uri) == true
             if (success) {
-                channelName = youtubeAuthManager?.getChannelName() ?: ""
                 authError = null
             } else {
                 authError = "認証に失敗しました"
@@ -92,39 +96,40 @@ fun StreamEditScreen(
                 },
                 actions = {
                     TextButton(onClick = {
-                        onSave(
-                            streamIndex,
-                            stream.copy(
-                                name = name,
-                                url = url,
-                                streamKey = streamKey,
-                                protocol = protocol,
-                                videoBitrate = videoBitrate.toIntOrNull() ?: 5000,
-                                audioBitrate = audioBitrate.toIntOrNull() ?: 128,
-                                resolution = resolution,
-                                fps = fps.toIntOrNull() ?: 30,
-                                videoCodec = videoCodec,
-                                srtLatency = srtLatency.toIntOrNull() ?: 2000,
-                                adaptiveBitrate = adaptiveBitrate,
-                                autoReconnect = autoReconnect,
-                                autoReconnectAttempts =
-                                    (autoReconnectAttempts.toIntOrNull()
-                                        ?: DEFAULT_AUTO_RECONNECT_ATTEMPTS)
-                                        .clampAutoReconnectAttempts(),
-                                autoReconnectDelaySeconds =
-                                    (autoReconnectDelaySeconds.toIntOrNull()
-                                        ?: DEFAULT_AUTO_RECONNECT_DELAY_SECONDS)
-                                        .clampAutoReconnectDelaySeconds(),
-                                authType = stream.authType,
-                                youtubeChannelName = channelName,
-                                youtubeBroadcastTitle = stream.youtubeBroadcastTitle,
-                                youtubePrivacy = stream.youtubePrivacy,
-                                youtubeLatency = youtubeLatency,
-                                youtubeAutoStart = youtubeAutoStart,
-                                youtubeAutoStop = youtubeAutoStop,
-                            ).withEncoderLimits()
-                        )
-                        onBack()
+                        val edited = stream.copy(
+                            name = name,
+                            url = url,
+                            streamKey = streamKey,
+                            protocol = protocol,
+                            videoBitrate = videoBitrate.toIntOrNull() ?: 5000,
+                            audioBitrate = audioBitrate.toIntOrNull() ?: 128,
+                            resolution = resolution,
+                            fps = fps.toIntOrNull() ?: 30,
+                            videoCodec = videoCodec,
+                            srtLatency = srtLatency.toIntOrNull() ?: 2000,
+                            adaptiveBitrate = adaptiveBitrate,
+                            autoReconnect = autoReconnect,
+                            autoReconnectAttempts =
+                                (autoReconnectAttempts.toIntOrNull()
+                                    ?: DEFAULT_AUTO_RECONNECT_ATTEMPTS)
+                                    .clampAutoReconnectAttempts(),
+                            autoReconnectDelaySeconds =
+                                (autoReconnectDelaySeconds.toIntOrNull()
+                                    ?: DEFAULT_AUTO_RECONNECT_DELAY_SECONDS)
+                                    .clampAutoReconnectDelaySeconds(),
+                            authType = authType,
+                            youtubeBroadcastTitle = stream.youtubeBroadcastTitle,
+                            youtubeBroadcastId = youtubeBroadcastId,
+                            youtubePrivacy = stream.youtubePrivacy,
+                            youtubeLatency = youtubeLatency,
+                            youtubeAutoStart = youtubeAutoStart,
+                            youtubeAutoStop = youtubeAutoStop,
+                        ).withEncoderLimits()
+                        saveError = edited.editValidationError()
+                        if (saveError == null) {
+                            onSave(streamIndex, edited)
+                            onBack()
+                        }
                     }) {
                         Text("Save")
                     }
@@ -140,6 +145,9 @@ fun StreamEditScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            saveError?.let { error ->
+                Text(text = error, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+            }
             if (isStreaming && streamIndex == settings.selectedStreamIndex) {
                 Text(
                     text = "配信中です。Video Bitrate / Audio Bitrate / アダプティブ品質は即時反映されます。URL・解像度・FPS・Codec は次回開始時に反映されます。",
@@ -155,6 +163,38 @@ fun StreamEditScreen(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
+
+            // Offered only on an account-linked stream; linking an account is done in the wizard.
+            if (stream.authType == AuthType.YOUTUBE_OAUTH) {
+                Text("YouTube 接続方法", style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = authType == AuthType.YOUTUBE_OAUTH,
+                        onClick = { authType = AuthType.YOUTUBE_OAUTH },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    ) {
+                        Text("アカウント連携")
+                    }
+                    SegmentedButton(
+                        selected = authType == AuthType.STREAM_KEY,
+                        onClick = {
+                            authType = AuthType.STREAM_KEY
+                            // An account-linked stream has no URL of its own to fall back on.
+                            if (url.isBlank()) url = YOUTUBE_RTMP_URL
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    ) {
+                        Text("ストリームキー")
+                    }
+                }
+                if (authType == AuthType.STREAM_KEY) {
+                    Text(
+                        text = "保存すると、下の URL とストリームキーで配信します。YouTube Studio のストリームキーを入力してください。アカウント連携に戻すには、ストリームを作り直します。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
 
             // Protocol selector
             Text("Protocol", style = MaterialTheme.typography.labelLarge)
@@ -412,7 +452,7 @@ fun StreamEditScreen(
             when {
                 protocol == StreamProtocol.RIST -> {
                     Text(
-                        text = "RIST はまだ実装されていません。保存はできますが、開始時にエラーになります。",
+                        text = "RIST はまだ実装されていません。保存できません。",
                         color = MaterialTheme.colorScheme.error,
                         fontSize = 12.sp,
                     )
@@ -427,7 +467,7 @@ fun StreamEditScreen(
             }
 
             // YouTube account section (OAuth streams only)
-            if (stream.authType == AuthType.YOUTUBE_OAUTH && youtubeAuthManager != null) {
+            if (authType == AuthType.YOUTUBE_OAUTH && youtubeAuthManager != null) {
                 HorizontalDivider()
                 Text("YouTubeアカウント", style = MaterialTheme.typography.labelLarge)
 
@@ -439,9 +479,9 @@ fun StreamEditScreen(
                         CircularProgressIndicator(modifier = Modifier.size(16.dp))
                         Text("認証中...", fontSize = 13.sp)
                     }
-                } else if (youtubeAuthManager.isSignedIn()) {
+                } else if (youtubeAccount != null) {
                     ListItem(
-                        headlineContent = { Text(channelName.ifBlank { "YouTube" }) },
+                        headlineContent = { Text(youtubeChannelLabel(youtubeAccount)) },
                         supportingContent = { Text("ログイン済み") },
                         leadingContent = {
                             Icon(
@@ -464,6 +504,11 @@ fun StreamEditScreen(
                         },
                     )
                 } else {
+                    Text(
+                        text = youtubeChannelLabel(null),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp,
+                    )
                     OutlinedButton(
                         onClick = {
                             if (activity != null) {
@@ -485,13 +530,33 @@ fun StreamEditScreen(
                         fontSize = 12.sp,
                     )
                 }
+
+                Text(
+                    text = YOUTUBE_ACCOUNT_SHARED_NOTE,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
             }
 
             // YouTube Live settings (OAuth streams only)
-            if (stream.authType == AuthType.YOUTUBE_OAUTH) {
+            if (authType == AuthType.YOUTUBE_OAUTH) {
                 HorizontalDivider()
 
                 Text("YouTube Live 設定", style = MaterialTheme.typography.labelLarge)
+
+                if (youtubeBroadcastId.isNotBlank()) {
+                    ListItem(
+                        headlineContent = { Text(stream.youtubeBroadcastTitle.ifBlank { "既存の配信枠" }) },
+                        supportingContent = {
+                            Text("配信開始時にこの配信枠を使います。YouTube 側で終了済みの場合は開始時に選び直します")
+                        },
+                        trailingContent = {
+                            TextButton(onClick = { youtubeBroadcastId = "" }) {
+                                Text("解除")
+                            }
+                        },
+                    )
+                }
 
                 Text("配信遅延", style = MaterialTheme.typography.labelMedium)
                 YouTubeLatency.entries.forEach { mode ->
@@ -542,6 +607,9 @@ fun StreamEditScreen(
         }
     }
 }
+
+internal const val YOUTUBE_ACCOUNT_SHARED_NOTE =
+    "YouTube アカウントはアプリ全体で 1 つです。切り替えると、アカウント連携したすべてのストリームがそのアカウントで配信されます。"
 
 /**
  * Recommended video bitrate presets (kbps) for a given resolution and fps.

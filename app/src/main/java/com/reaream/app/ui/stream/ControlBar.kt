@@ -98,7 +98,10 @@ fun ControlBar(
                     if (showCameraControls) {
                         ZoomSelector(zoomRatio = zoomRatio, minZoomRatio = minZoomRatio, maxZoomRatio = maxZoomRatio, onZoomChange = onZoomChange, isLandscape = true)
                     }
-                    ingestStatusLine?.let { IngestStatusText(it, Modifier.widthIn(max = 160.dp)) }
+                    // One item per line, so the narrow column breaks between items instead of inside them.
+                    ingestStatusLine?.let {
+                        IngestStatusText(it.copy(text = it.text.replace("  ", "\n")), Modifier.widthIn(max = 160.dp))
+                    }
                 }
             }
 

@@ -3,6 +3,8 @@ package com.reaream.app.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +14,7 @@ import com.reaream.app.data.MapTileProvider
 import com.reaream.app.data.SettingsRepository
 import com.reaream.app.data.YouTubeApiClient
 import com.reaream.app.data.YouTubeAuthManager
+import com.reaream.app.data.savedBroadcastIdIfListed
 import com.reaream.app.data.model.*
 import com.reaream.app.service.StreamingService
 import com.reaream.app.streaming.AudioCapture
@@ -107,7 +110,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _screenBlackoutEnabled = MutableStateFlow(false)
     val screenBlackoutEnabled: StateFlow<Boolean> = _screenBlackoutEnabled.asStateFlow()
 
+    private var thermalStatusListener: PowerManager.OnThermalStatusChangedListener? = null
+
     init {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val powerManager = application.getSystemService(PowerManager::class.java)
+            val listener = PowerManager.OnThermalStatusChangedListener { streamingEngine.deviceThermalStatus = it }
+            streamingEngine.deviceThermalStatus = powerManager.currentThermalStatus
+            powerManager.addThermalStatusListener(application.mainExecutor, listener)
+            thermalStatusListener = listener
+        }
+
         // Sync widget settings and location data to streaming engine
         viewModelScope.launch {
             settings.collect { s ->
@@ -144,7 +157,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             locationProvider.location.collect { loc ->
                 streamingEngine.widgetRenderer.currentLocation.set(loc)
                 if (loc != null) {
-                    val mapConfig = settings.value.widgets.mapWidget
+                    // The widgets in effect, not the saved ones: a layout edit previews its zoom here.
+                    val mapConfig = streamingEngine.widgetSettingsRef.get().mapWidget
                     mapTileProvider.updateLocation(loc, mapConfig.zoom, mapConfig.showMarker)
                 }
             }
@@ -233,6 +247,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val upcoming = youtubeApiClient.listBroadcasts("upcoming").getOrDefault(emptyList())
             val live = youtubeApiClient.listBroadcasts("active").getOrDefault(emptyList())
             val all = live + upcoming
+
+            // The broadcast chosen in the wizard starts without asking again while YouTube still lists it.
+            // The picker's buttons work while the list loads; a choice made there must not be overridden.
+            if (!_broadcastPicker.value.isLoading) return@launch
+            savedBroadcastIdIfListed(config.youtubeBroadcastId, all)?.let { savedId ->
+                _broadcastPicker.value = BroadcastPickerState(config = config)
+                startWithBroadcast(savedId)
+                return@launch
+            }
 
             _broadcastPicker.value = BroadcastPickerState(
                 isVisible = true,
@@ -324,6 +347,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         startStreamingService(context)
         streamingResourcesActive = true
+        lastNotificationText = null
 
         // Connect chat
         val chatSettings = settings.value.chat
@@ -394,6 +418,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchCamera() {
+        // The other camera starts with its light off (the front one has none), so the button must agree.
+        _torchEnabled.value = false
         viewModelScope.launch {
             settingsRepo.update {
                 it.copy(camera = it.camera.copy(useFrontCamera = !it.camera.useFrontCamera))
@@ -552,6 +578,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyIngestSettings(s: AppSettings) {
         val videoFromRtmp = s.camera.videoSource == VideoSourceMode.RTMP_RECEIVE
         val audioFromRtmp = s.audio.inputMode == AudioInputMode.RTMP_RECEIVE
+        if (videoFromRtmp) {
+            // The stream screen keeps the camera bound while live; the decoder needs the same input Surface.
+            val provider = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(getApplication<Application>())
+            provider.addListener(
+                { try { provider.get().unbindAll() } catch (_: Exception) {} },
+                androidx.core.content.ContextCompat.getMainExecutor(getApplication()),
+            )
+        }
         streamingEngine.glPipeline.setExternalSourceMode(videoFromRtmp)
         val port = s.camera.rtmpReceivePort
         viewModelScope.launch(ingestDispatcher) {
@@ -606,7 +640,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            thermalStatusListener?.let { getApplication<Application>().getSystemService(PowerManager::class.java).removeThermalStatusListener(it) }
+        }
         super.onCleared()
+        // While live the camera is bound to a lifecycle of its own, which the activity's end does not stop.
+        val cameraProvider = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(getApplication<Application>())
+        cameraProvider.addListener(
+            { try { cameraProvider.get().unbindAll() } catch (_: Exception) {} },
+            androidx.core.content.ContextCompat.getMainExecutor(getApplication()),
+        )
         stopStreamingResources()
         rtmpIngest.stop()
         streamingEngine.release()
@@ -643,12 +686,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var lastNotificationText: String? = null
+
     private fun updateStreamingNotification(state: StreamingEngine.StreamState) {
         if (!streamingResourcesActive && !state.isStreaming && !state.isConnecting) return
+        // Stream state changes many times a second (audio levels); the system drops notification updates past 5/s.
+        val text = buildNotificationStatusText(state, settings.value)
+        if (text == lastNotificationText) return
+        lastNotificationText = text
         val context = getApplication<Application>()
         val intent = Intent(context, StreamingService::class.java).apply {
             action = StreamingService.ACTION_UPDATE_INFO
-            putExtra(StreamingService.EXTRA_STATUS_TEXT, buildNotificationStatusText(state, settings.value))
+            putExtra(StreamingService.EXTRA_STATUS_TEXT, text)
         }
         context.startService(intent)
     }

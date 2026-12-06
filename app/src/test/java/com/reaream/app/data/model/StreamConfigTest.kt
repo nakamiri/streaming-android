@@ -125,6 +125,19 @@ class StreamConfigTest {
     }
 
     @Test
+    fun `settings saved before the broadcast id existed load with no saved broadcast`() {
+        val config = json.decodeFromString<StreamConfig>("""{"name":"Old","authType":"YOUTUBE_OAUTH"}""")
+        assertEquals("", config.youtubeBroadcastId)
+    }
+
+    @Test
+    fun `saved broadcast id survives a serialization round trip`() {
+        val config = StreamConfig(authType = AuthType.YOUTUBE_OAUTH, youtubeBroadcastId = "abc123")
+        val decoded = json.decodeFromString<StreamConfig>(json.encodeToString(config))
+        assertEquals("abc123", decoded.youtubeBroadcastId)
+    }
+
+    @Test
     fun `auto reconnect attempts are clamped to valid range`() {
         assertEquals(MIN_AUTO_RECONNECT_ATTEMPTS, 0.clampAutoReconnectAttempts())
         assertEquals(4, 4.clampAutoReconnectAttempts())
@@ -172,6 +185,44 @@ class StreamConfigTest {
         )
 
         assertTrue(config.startValidationError()!!.contains("H.264"))
+    }
+
+    @Test
+    fun `saveValidationError rejects a stream key stream without a url`() {
+        assertNotNull(StreamConfig(url = " ").saveValidationError())
+    }
+
+    @Test
+    fun `saveValidationError accepts an account linked stream without a url`() {
+        val config = StreamConfig(url = "", authType = AuthType.YOUTUBE_OAUTH)
+
+        assertNull(config.saveValidationError())
+    }
+
+    @Test
+    fun `saveValidationError rejects what cannot start for either auth type`() {
+        val rist = StreamConfig(url = "rist://example", protocol = StreamProtocol.RIST)
+        val oauthH265 = StreamConfig(authType = AuthType.YOUTUBE_OAUTH, videoCodec = VideoCodec.H265)
+
+        assertEquals(rist.startValidationError(), rist.saveValidationError())
+        assertTrue(oauthH265.saveValidationError()!!.contains("H.264"))
+    }
+
+    @Test
+    fun `editValidationError accepts a stream whose url is still blank`() {
+        assertNull(StreamConfig(url = "").editValidationError())
+    }
+
+    @Test
+    fun `editValidationError rejects a protocol that cannot start even without a url`() {
+        val rist = StreamConfig(url = "", protocol = StreamProtocol.RIST)
+
+        assertTrue(rist.editValidationError()!!.contains("RIST"))
+    }
+
+    @Test
+    fun `saveValidationError accepts a stream that can start`() {
+        assertNull(StreamConfig(url = "rtmp://example/live").saveValidationError())
     }
 
     @Test

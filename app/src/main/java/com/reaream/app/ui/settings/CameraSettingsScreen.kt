@@ -198,7 +198,8 @@ private fun VideoSourceSection(
                 Text(
                     if (camera.videoSource == VideoSourceMode.RTMP_RECEIVE) {
                         "Receive RTMP from a device that can stream it (action cam, another app) " +
-                            "on this phone's hotspot or Wi-Fi, and restream it with widgets"
+                            "on this phone's hotspot or Wi-Fi, and restream it with widgets. " +
+                            "The stream keeps the received frame rate; the stream's FPS setting is not used."
                     } else {
                         "Use this phone's camera"
                     },

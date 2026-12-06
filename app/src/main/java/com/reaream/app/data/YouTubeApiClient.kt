@@ -9,6 +9,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+/** The broadcast saved with a stream, or null once YouTube no longer lists it as live or upcoming. */
+fun savedBroadcastIdIfListed(savedId: String, listed: List<YouTubeApiClient.BroadcastInfo>): String? =
+    savedId.takeIf { id -> id.isNotBlank() && listed.any { it.id == id } }
+
 class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
 
     companion object {
@@ -60,6 +64,10 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
             )
         }
     }
+
+    /** Fetches the signed-in account's channel and stores its name in the auth manager; null on failure. */
+    suspend fun refreshSignedInChannel(): ChannelInfo? =
+        listMyChannels().getOrNull()?.firstOrNull()?.also { authManager.setChannelName(it.title) }
 
     /**
      * List broadcasts by status. Valid statuses: "active", "upcoming", "completed", "all".

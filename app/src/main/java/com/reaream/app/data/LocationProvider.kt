@@ -28,21 +28,22 @@ class LocationProvider(private val context: Context) {
     private val _speedKmh = MutableStateFlow(0f)
     val speedKmh: StateFlow<Float> = _speedKmh.asStateFlow()
 
-    private val _permissionDenied = MutableStateFlow(false)
-    val permissionDenied: StateFlow<Boolean> = _permissionDenied.asStateFlow()
+    private val _access = MutableStateFlow(LocationAccess.PRECISE)
+    val access: StateFlow<LocationAccess> = _access.asStateFlow()
 
     private var locationManager: LocationManager? = null
     private var isRunning = false
+    private var runningAccess: LocationAccess? = null
     private var lastLocation: Location? = null
     private var lastLocationTime: Long = 0L
+    private val speedEstimator = SpeedEstimator()
     private val handler = Handler(Looper.getMainLooper())
     private val geocodeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val pendingGeocode = java.util.concurrent.atomic.AtomicReference<Location?>(null)
     private val speedResetRunnable = Runnable {
         // No location update for a while → assume stationary
-        if (_speedKmh.value > 0f) {
-            _speedKmh.value = 0f
-        }
+        speedEstimator.markStationary()
+        _speedKmh.value = 0f
         scheduleSpeedReset()
     }
 
@@ -54,60 +55,49 @@ class LocationProvider(private val context: Context) {
     }
 
     private val locationListener = LocationListener { location ->
+        _speedKmh.value = speedEstimator.update(location.toSpeedFix())
+        scheduleSpeedReset()
+
         // Skip duplicate updates from multiple providers (GPS + FUSED fire close together)
         val now = System.currentTimeMillis()
-        if (now - lastLocationTime < 1000L && lastLocation != null) {
-            val dist = lastLocation!!.distanceTo(location)
-            if (dist < 1f) return@LocationListener
+        val prev = lastLocation
+        if (now - lastLocationTime < 1000L && prev != null && prev.distanceTo(location) < 1f) {
+            return@LocationListener
         }
 
         Log.d(TAG, "Location update: ${location.latitude}, ${location.longitude}")
 
-        // Calculate speed — prefer GPS sensor speed, fall back to distance-based
-        val prev = lastLocation
-        val prevTime = lastLocationTime
-        if (location.hasSpeed() && location.speed > 0.5f) {
-            _speedKmh.value = location.speed * 3.6f // m/s → km/h
-        } else if (prev != null && now > prevTime) {
-            val distMeters = prev.distanceTo(location)
-            val timeSec = (now - prevTime) / 1000f
-            if (timeSec > 0.5f && distMeters > 1f) {
-                _speedKmh.value = (distMeters / timeSec) * 3.6f
-            } else if (timeSec > 0.5f) {
-                _speedKmh.value = 0f
-            }
-        }
         lastLocation = location
         lastLocationTime = now
-
-        // Reset speed reset timer
-        scheduleSpeedReset()
 
         _location.value = location
         reverseGeocode(location)
     }
 
+    private fun Location.toSpeedFix() = SpeedFix(
+        provider = provider.orEmpty(),
+        latitude = latitude,
+        longitude = longitude,
+        timeMs = elapsedRealtimeNanos / 1_000_000L,
+        accuracyM = if (hasAccuracy()) accuracy else null,
+        speedMps = if (hasSpeed()) speed else null,
+    )
+
     fun startUpdates() {
-        Log.d(TAG, "startUpdates called, isRunning=$isRunning")
-        if (isRunning) return
-        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        Log.d(TAG, "Location permission granted: $hasPerm")
-        if (!hasPerm) {
-            _permissionDenied.value = true
-            return
-        }
-        _permissionDenied.value = false
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val access = locationAccess(fine, coarse)
+        Log.d(TAG, "startUpdates called, isRunning=$isRunning, access=$access")
+        _access.value = access
+        if (isRunning && access == runningAccess) return
+        // The permission changed while running: the provider set depends on it.
+        stopUpdates()
+        if (access == LocationAccess.DENIED) return
 
         val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
         locationManager = manager
 
-        // Listen on both GPS and fused provider when available for best coverage
-        val providers = buildList {
-            add(LocationManager.GPS_PROVIDER)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(LocationManager.FUSED_PROVIDER)
-            }
-        }
+        val providers = locationProvidersFor(access, Build.VERSION.SDK_INT)
         var started = false
         for (provider in providers) {
             try {
@@ -128,25 +118,19 @@ class LocationProvider(private val context: Context) {
             }
         }
         isRunning = started
+        runningAccess = if (started) access else null
         if (started) scheduleSpeedReset()
         if (!started) Log.e(TAG, "No location providers available")
     }
 
-    fun recheckPermission() {
-        if (_permissionDenied.value) {
-            val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (hasPerm) {
-                _permissionDenied.value = false
-                startUpdates()
-            }
-        }
-    }
+    fun recheckPermission() = startUpdates()
 
     fun stopUpdates() {
         if (!isRunning) return
         handler.removeCallbacks(speedResetRunnable)
         locationManager?.removeUpdates(locationListener)
         isRunning = false
+        runningAccess = null
     }
 
     private fun reverseGeocode(location: Location) {

@@ -40,8 +40,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -51,12 +53,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
 import com.reaream.app.camera.getVideoStabilizationSupport
 import com.reaream.app.camera.resolveVideoStabilizationRequest
+import com.reaream.app.data.model.AUDIO_BITRATE_KBPS_LIMITS
 import com.reaream.app.data.model.AppSettings
 import com.reaream.app.data.model.AudioInputMode
 import com.reaream.app.data.model.Resolution
+import com.reaream.app.data.model.VIDEO_BITRATE_KBPS_LIMITS
 import com.reaream.app.data.model.VideoStabilizationMode
 import com.reaream.app.streaming.StreamingEngine
 import com.reaream.app.data.model.VideoSourceMode
@@ -87,7 +94,7 @@ fun StreamScreen(
     currentLocation: android.location.Location? = null,
     currentAddress: String? = null,
     speedKmh: Float = 0f,
-    locationPermissionDenied: Boolean = false,
+    locationAccess: com.reaream.app.data.LocationAccess = com.reaream.app.data.LocationAccess.PRECISE,
     mapBitmap: android.graphics.Bitmap? = null,
     onUpdateWidgets: ((com.reaream.app.data.model.WidgetSettings) -> Unit)? = null,
     onPreviewWidgets: ((com.reaream.app.data.model.WidgetSettings) -> Unit)? = null,
@@ -117,19 +124,15 @@ fun StreamScreen(
     var liveSettingsVisible by remember { mutableStateOf(false) }
     var editingWidgets by remember { mutableStateOf<com.reaream.app.data.model.WidgetSettings?>(null) }
     var originalWidgets by remember { mutableStateOf<com.reaream.app.data.model.WidgetSettings?>(null) }
+    var pendingWidgetSave by remember { mutableStateOf<PendingWidgetSave?>(null) }
     val density = LocalDensity.current.density
     LaunchedEffect(density) { onSetDensity?.invoke(density) }
     ApplyStreamingScreenBlackout(enabled = streamState.isStreaming && screenBlackoutEnabled)
 
-    val currentWidgets = editingWidgets ?: settings.widgets
+    val currentWidgets = widgetsToShow(settings.widgets, editingWidgets, pendingWidgetSave)
 
-    LaunchedEffect(settings.widgets, widgetEditMode, editingWidgets) {
-        if (!widgetEditMode && editingWidgets != null && settings.widgets == editingWidgets) {
-            editingWidgets = null
-        }
-        if (!widgetEditMode && originalWidgets != null && settings.widgets == originalWidgets) {
-            originalWidgets = null
-        }
+    LaunchedEffect(settings.widgets) {
+        if (pendingWidgetSave?.replaces != settings.widgets) pendingWidgetSave = null
     }
 
     fun beginWidgetEdit() {
@@ -147,6 +150,8 @@ fun StreamScreen(
 
     fun finishWidgetEdit() {
         val finalWidgets = editingWidgets ?: settings.widgets
+        // Saving is asynchronous; without this the old layout shows until the save comes back.
+        pendingWidgetSave = PendingWidgetSave(widgets = finalWidgets, replaces = settings.widgets)
         onUpdateWidgets?.invoke(finalWidgets)
         onPreviewWidgets?.invoke(finalWidgets)
         editingWidgets = null
@@ -175,12 +180,31 @@ fun StreamScreen(
     val fallbackHeight = settings.currentStream.resolution.height
     val previewWidth = if (streamState.videoWidth > 0) streamState.videoWidth else fallbackWidth
     val previewHeight = if (streamState.videoHeight > 0) streamState.videoHeight else fallbackHeight
-    val safeAspect = computeVideoAspectRatio(previewWidth, previewHeight, isLandscape)
     // The encoder's frame can differ from the screen (RTMP receive with the phone upright).
-    val widgetsLandscape = if (streamState.isStreaming && streamState.videoWidth > 0 && streamState.videoHeight > 0) {
-        com.reaream.app.data.model.isLandscapeFrame(streamState.videoWidth, streamState.videoHeight)
+    val widgetsLandscape = widgetLayoutIsLandscape(
+        screenLandscape = isLandscape,
+        encodedWidth = if (streamState.isStreaming) streamState.videoWidth else 0,
+        encodedHeight = if (streamState.isStreaming) streamState.videoHeight else 0,
+        videoFromRtmp = videoFromRtmp,
+        receivedWidth = rtmpIngestStatus.videoWidth,
+        receivedHeight = rtmpIngestStatus.videoHeight,
+    )
+    // RTMP receive: the preview takes the shape of the stream's frame, so widgets sit where viewers see them.
+    val safeAspect = computeVideoAspectRatio(
+        previewWidth,
+        previewHeight,
+        isLandscape = if (videoFromRtmp) widgetsLandscape else isLandscape,
+    )
+    var previewBoxWidthPx by remember { mutableIntStateOf(0) }
+    val frameWidthPx = when {
+        streamState.isStreaming && streamState.videoWidth > 0 -> streamState.videoWidth
+        widgetsLandscape -> maxOf(fallbackWidth, fallbackHeight)
+        else -> minOf(fallbackWidth, fallbackHeight)
+    }
+    val widgetScale = if (videoFromRtmp && currentWidgets.scalePreviewToVideo) {
+        previewWidgetScale(previewBoxWidthPx, frameWidthPx)
     } else {
-        isLandscape
+        1f
     }
     val compactEditButtons = shouldUseCompactWidgetEditButtons(
         isLandscape = isLandscape,
@@ -205,7 +229,8 @@ fun StreamScreen(
                     } else {
                         Modifier.fillMaxWidth().aspectRatio(safeAspect)
                     }
-                ),
+                )
+                .onSizeChanged { previewBoxWidthPx = it.width },
         ) {
             CameraPreview(
                 engine = engine,
@@ -214,28 +239,37 @@ fun StreamScreen(
                 stabilizationMode = settings.camera.stabilizationMode,
                 torchEnabled = torchEnabled,
                 zoomRatio = zoomRatio,
-                fps = settings.currentStream.fps,
+                fps = settings.currentStream.fps.let { fps ->
+                    if (streamState.captureFpsLimit > 0) minOf(fps, streamState.captureFpsLimit) else fps
+                },
                 resolution = settings.currentStream.resolution,
                 onCameraZoomRange = { min, max ->
                     minZoomRatio = min
                     maxZoomRatio = max
-                    if (zoomRatio < min) zoomRatio = 1.0f
+                    if (zoomRatio < min || zoomRatio > max) zoomRatio = 1.0f
                 },
                 modifier = Modifier.fillMaxSize(),
             )
 
-            WidgetOverlay(
-                widgetSettings = currentWidgets,
-                currentLocation = currentLocation,
-                currentAddress = currentAddress,
-                speedKmh = speedKmh,
-                mapBitmap = mapBitmap,
-                locationPermissionDenied = locationPermissionDenied,
-                isEditMode = widgetEditMode,
-                landscapeLayout = widgetsLandscape,
-                onUpdateWidgets = ::updateEditingWidgets,
-                onRecheckPermission = onRecheckPermission,
-            )
+            val screenDensity = LocalDensity.current
+            // The stream draws widget text without the system font scale.
+            CompositionLocalProvider(
+                LocalDensity provides androidx.compose.ui.unit.Density(screenDensity.density * widgetScale, 1f),
+            ) {
+                WidgetOverlay(
+                    widgetSettings = currentWidgets,
+                    currentLocation = currentLocation,
+                    currentAddress = currentAddress,
+                    speedKmh = speedKmh,
+                    mapBitmap = mapBitmap,
+                    locationAccess = locationAccess,
+                    isEditMode = widgetEditMode,
+                    landscapeLayout = widgetsLandscape,
+                    controlsDensity = screenDensity,
+                    onUpdateWidgets = ::updateEditingWidgets,
+                    onRecheckPermission = onRecheckPermission,
+                )
+            }
 
             if (rtmpIngestActive && !widgetEditMode) {
                 RtmpIngestOverlay(
@@ -333,90 +367,27 @@ fun StreamScreen(
             )
         }
 
-        // Widget edit mode buttons (reset/done)
         if (widgetEditMode) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            ) {
-                if (compactEditButtons) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                    ) {
-                        CompactEditHint(label = "Reset", modifier = Modifier.weight(1f))
-                        CompactEditHint(label = "Cancel", modifier = Modifier.weight(1f))
-                        CompactEditHint(label = "Done", modifier = Modifier.weight(1f))
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    androidx.compose.material3.Button(
-                        onClick = {
-                            updateEditingWidgets(currentWidgets.withDefaultLayout(widgetsLandscape))
-                        },
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF666666),
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Reset",
-                            modifier = Modifier.size(18.dp),
-                        )
-                        if (!compactEditButtons) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Reset", fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
-                        }
-                    }
-                    androidx.compose.material3.Button(
-                        onClick = ::cancelWidgetEdit,
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF444444),
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Cancel",
-                            modifier = Modifier.size(18.dp),
-                        )
-                        if (!compactEditButtons) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Cancel", fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
-                        }
-                    }
-                    androidx.compose.material3.Button(
-                        onClick = ::finishWidgetEdit,
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFFC107),
-                            contentColor = Color.Black,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Check,
-                            contentDescription = "Done",
-                            modifier = Modifier.size(18.dp),
-                        )
-                        if (!compactEditButtons) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Done", fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
-                        }
-                    }
-                }
-            }
+            WidgetEditBar(
+                // Landscape: on the end side, where the control bar was, so widgets along the bottom stay reachable.
+                vertical = isLandscape,
+                compact = compactEditButtons,
+                onReset = { updateEditingWidgets(currentWidgets.withDefaultLayout(widgetsLandscape)) },
+                onCancel = ::cancelWidgetEdit,
+                onDone = ::finishWidgetEdit,
+                modifier = if (isLandscape) {
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical))
+                        .padding(end = 8.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
+                },
+            )
         }
 
         // Error message
@@ -580,6 +551,17 @@ private fun LiveStreamSettingsDialog(
     var videoBitrateText by remember(stream.videoBitrate) { mutableStateOf(stream.videoBitrate.toString()) }
     var audioBitrateText by remember(stream.audioBitrate) { mutableStateOf(stream.audioBitrate.toString()) }
 
+    // The close button does not move focus off a field, so it applies text still being typed; back and outside taps discard it.
+    val closeDialog = {
+        committedBitrateKbps(videoBitrateText, VIDEO_BITRATE_KBPS_LIMITS)
+            ?.takeIf { it != stream.videoBitrate }
+            ?.let(onSetVideoBitrate)
+        committedBitrateKbps(audioBitrateText, AUDIO_BITRATE_KBPS_LIMITS)
+            ?.takeIf { it != stream.audioBitrate }
+            ?.let(onSetAudioBitrate)
+        onDismiss()
+    }
+
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { androidx.compose.material3.Text("配信設定") },
@@ -610,6 +592,7 @@ private fun LiveStreamSettingsDialog(
                     valueText = videoBitrateText,
                     onValueTextChange = { videoBitrateText = it },
                     range = 1000..12000,
+                    limits = VIDEO_BITRATE_KBPS_LIMITS,
                     unitLabel = "kbps",
                     onSelect = onSetVideoBitrate,
                     formatter = { compactVideoPresetLabel(it) },
@@ -622,6 +605,7 @@ private fun LiveStreamSettingsDialog(
                     valueText = audioBitrateText,
                     onValueTextChange = { audioBitrateText = it },
                     range = 64..320,
+                    limits = AUDIO_BITRATE_KBPS_LIMITS,
                     unitLabel = "kbps",
                     onSelect = onSetAudioBitrate,
                     formatter = { "${it}k" },
@@ -639,7 +623,7 @@ private fun LiveStreamSettingsDialog(
             }
         },
         confirmButton = {
-            androidx.compose.material3.TextButton(onClick = onDismiss) {
+            androidx.compose.material3.TextButton(onClick = closeDialog) {
                 androidx.compose.material3.Text("閉じる")
             }
         },
@@ -654,10 +638,15 @@ private fun BitrateSection(
     valueText: String,
     onValueTextChange: (String) -> Unit,
     range: IntRange,
+    limits: IntRange,
     unitLabel: String,
     onSelect: (Int) -> Unit,
     formatter: (Int) -> String,
 ) {
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var textFieldFocused by remember { mutableStateOf(false) }
+    // The encoder gets a slider value when the drag ends; this is the thumb position until then.
+    var dragValue by remember(current) { mutableStateOf<Float?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, color = Color.White, fontSize = 14.sp)
         Row(
@@ -667,23 +656,37 @@ private fun BitrateSection(
         ) {
             androidx.compose.material3.OutlinedTextField(
                 value = valueText,
-                onValueChange = { raw ->
-                    val filtered = raw.filter { it.isDigit() }
-                    onValueTextChange(filtered)
-                    filtered.toIntOrNull()?.let { onSelect(it.coerceIn(range)) }
-                },
-                modifier = Modifier.width(110.dp),
+                onValueChange = { raw -> onValueTextChange(raw.filter { it.isDigit() }) },
+                modifier = Modifier
+                    .width(110.dp)
+                    .onFocusChanged { focus ->
+                        // Applied here, not per keystroke: the live encoder must not get each prefix of the number.
+                        if (textFieldFocused && !focus.isFocused) {
+                            val committed = committedBitrateKbps(valueText, limits) ?: current
+                            onValueTextChange(committed.toString())
+                            if (committed != current) onSelect(committed)
+                        }
+                        textFieldFocused = focus.isFocused
+                    },
                 singleLine = true,
                 label = { Text("Value") },
                 suffix = { Text(unitLabel) },
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    onDone = { focusManager.clearFocus() },
+                ),
             )
             androidx.compose.material3.Slider(
-                value = current.toFloat(),
+                value = dragValue ?: current.toFloat(),
                 onValueChange = {
-                    val selected = it.toInt().coerceIn(range)
-                    onValueTextChange(selected.toString())
-                    onSelect(selected)
+                    dragValue = it
+                    onValueTextChange(it.toInt().coerceIn(range).toString())
+                },
+                onValueChangeFinished = {
+                    dragValue?.let { onSelect(it.toInt().coerceIn(range)) }
                 },
                 valueRange = range.first.toFloat()..range.last.toFloat(),
                 modifier = Modifier.weight(1f),
@@ -881,6 +884,28 @@ private fun PortraitOverlay(
     }
 }
 
+// Unbinds a camera left bound for a live stream once that stream ends; cancelled when the preview comes back.
+private var pendingCameraRelease: kotlinx.coroutines.Job? = null
+
+/**
+ * What the camera is bound to instead of the activity: it stays started while a stream is live,
+ * so the camera keeps running when the app goes to the background.
+ */
+private class StreamCameraLifecycle : androidx.lifecycle.LifecycleOwner {
+    private val registry = androidx.lifecycle.LifecycleRegistry(this)
+    override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+
+    fun update(screenStarted: Boolean, live: Boolean) {
+        registry.currentState = if (screenStarted || live) {
+            androidx.lifecycle.Lifecycle.State.RESUMED
+        } else {
+            androidx.lifecycle.Lifecycle.State.CREATED
+        }
+    }
+}
+
+private val streamCameraLifecycle = StreamCameraLifecycle()
+
 @Composable
 @OptIn(markerClass = [ExperimentalCamera2Interop::class])
 fun CameraPreview(
@@ -902,7 +927,21 @@ fun CameraPreview(
     val cameraManager = remember(context) {
         context.getSystemService(CameraManager::class.java)
     }
-    val displayRotation = view.display?.rotation ?: Surface.ROTATION_0
+    var displayRotation by remember { mutableIntStateOf(view.display?.rotation ?: Surface.ROTATION_0) }
+    // A 180-degree turn changes no configuration, so only a display listener sees it.
+    DisposableEffect(view) {
+        val displayManager = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                view.display?.rotation?.let { displayRotation = it }
+            }
+        }
+        displayManager.registerDisplayListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+        displayRotation = view.display?.rotation ?: displayRotation
+        onDispose { displayManager.unregisterDisplayListener(listener) }
+    }
 
     val cameraSelector = if (useFrontCamera) {
         CameraSelector.DEFAULT_FRONT_CAMERA
@@ -924,7 +963,51 @@ fun CameraPreview(
         glPipeline.setFrontCamera(useFrontCamera)
     }
 
+    DisposableEffect(lifecycleOwner, engine) {
+        var live = engine.state.value.let { it.isStreaming || it.isConnecting }
+        fun screenStarted() = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        // Recomposition stops with the activity, so in the background a thermal limit goes straight to the bound camera.
+        var backgroundFpsLimit = 0
+        fun applyBackgroundFpsLimit(limit: Int) {
+            if (limit == backgroundFpsLimit) return
+            backgroundFpsLimit = limit
+            val camera = cameraInstance ?: return
+            val control = androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl)
+            if (limit > 0) {
+                control.setCaptureRequestOptions(
+                    androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(limit, limit))
+                        .build(),
+                )
+            } else {
+                control.clearCaptureRequestOptions()
+            }
+            Log.i("CameraPreview", "Background capture fps limit: $limit")
+        }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            // A destroyed activity must not leave the camera running behind it.
+            val destroyed = event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
+            streamCameraLifecycle.update(screenStarted(), live && !destroyed)
+            // Back on screen the camera is bound again with the limit, which the direct option would override.
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) applyBackgroundFpsLimit(0)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        val liveJob = lifecycleOwner.lifecycleScope.launch {
+            engine.state.collect { state ->
+                live = state.isStreaming || state.isConnecting
+                streamCameraLifecycle.update(screenStarted(), live)
+                if (!screenStarted()) applyBackgroundFpsLimit(state.captureFpsLimit)
+            }
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            liveJob.cancel()
+        }
+    }
+
     DisposableEffect(cameraSelector, fps, resolution, displayRotation, stabilizationMode, cameraEnabled) {
+        pendingCameraRelease?.cancel()
+        pendingCameraRelease = null
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
@@ -953,6 +1036,7 @@ fun CameraPreview(
                     )
                     .build()
                 val targetFpsRange = findTargetFpsRange(cameraManager, useFrontCamera, fps)
+                android.util.Log.i("CameraPreview", "Target fps range for $fps fps: $targetFpsRange")
                 val stabilizationSupport = getVideoStabilizationSupport(cameraManager, useFrontCamera)
                 val stabilizationRequest = resolveVideoStabilizationRequest(stabilizationMode, stabilizationSupport)
                 val fallbackRotation = findCameraPreviewRotation(cameraManager, useFrontCamera, displayRotation)
@@ -1009,7 +1093,7 @@ fun CameraPreview(
                     }
                 }
 
-                val camera = cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, preview)
+                val camera = cameraProvider.bindToLifecycle(streamCameraLifecycle, cameraSelector, preview)
                 camera.cameraControl.enableTorch(torchEnabled)
                 camera.cameraControl.setZoomRatio(zoomRatio)
                 cameraInstance = camera
@@ -1022,7 +1106,18 @@ fun CameraPreview(
         }, ContextCompat.getMainExecutor(context))
 
         onDispose {
-            try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
+            // Leaving this screen mid-stream (Settings) must not stop the camera feeding the encoder.
+            val unbind = {
+                try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
+            }
+            if (engine.state.value.let { it.isStreaming || it.isConnecting }) {
+                pendingCameraRelease = lifecycleOwner.lifecycleScope.launch {
+                    engine.state.first { !it.isStreaming && !it.isConnecting }
+                    unbind()
+                }
+            } else {
+                unbind()
+            }
         }
     }
 
@@ -1167,10 +1262,132 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+/**
+ * Whether widgets use their landscape positions. They follow the frame being encoded; before a stream starts they
+ * follow the frame it will have, so they stay put when it does: the received picture for RTMP receive
+ * (landscape until one arrives), the screen for the camera.
+ */
+internal fun widgetLayoutIsLandscape(
+    screenLandscape: Boolean,
+    encodedWidth: Int,
+    encodedHeight: Int,
+    videoFromRtmp: Boolean,
+    receivedWidth: Int,
+    receivedHeight: Int,
+): Boolean = when {
+    encodedWidth > 0 && encodedHeight > 0 -> com.reaream.app.data.model.isLandscapeFrame(encodedWidth, encodedHeight)
+    videoFromRtmp -> receivedHeight <= receivedWidth
+    else -> screenLandscape
+}
+
+@Composable
+private fun WidgetEditBar(
+    vertical: Boolean,
+    compact: Boolean,
+    onReset: () -> Unit,
+    onCancel: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (vertical) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = modifier.width(72.dp),
+        ) {
+            WidgetEditButton("Reset", Icons.Filled.Refresh, Color(0xFF666666), Color.White, showLabel = false, onReset, Modifier.fillMaxWidth())
+            CompactEditHint(label = "Reset")
+            Spacer(modifier = Modifier.height(10.dp))
+            WidgetEditButton("Cancel", Icons.Filled.Close, Color(0xFF444444), Color.White, showLabel = false, onCancel, Modifier.fillMaxWidth())
+            CompactEditHint(label = "Cancel")
+            Spacer(modifier = Modifier.height(10.dp))
+            WidgetEditButton("Done", Icons.Filled.Check, Color(0xFFFFC107), Color.Black, showLabel = false, onDone, Modifier.fillMaxWidth())
+            CompactEditHint(label = "Done")
+        }
+        return
+    }
+    Column(modifier = modifier) {
+        if (compact) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+            ) {
+                CompactEditHint(label = "Reset", modifier = Modifier.weight(1f))
+                CompactEditHint(label = "Cancel", modifier = Modifier.weight(1f))
+                CompactEditHint(label = "Done", modifier = Modifier.weight(1f))
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            WidgetEditButton("Reset", Icons.Filled.Refresh, Color(0xFF666666), Color.White, !compact, onReset, Modifier.weight(1f))
+            WidgetEditButton("Cancel", Icons.Filled.Close, Color(0xFF444444), Color.White, !compact, onCancel, Modifier.weight(1f))
+            WidgetEditButton("Done", Icons.Filled.Check, Color(0xFFFFC107), Color.Black, !compact, onDone, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun WidgetEditButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    showLabel: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    androidx.compose.material3.Button(
+        onClick = onClick,
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+        ),
+        contentPadding = if (showLabel) {
+            androidx.compose.material3.ButtonDefaults.ContentPadding
+        } else {
+            androidx.compose.foundation.layout.PaddingValues(0.dp)
+        },
+        modifier = modifier,
+    ) {
+        Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(18.dp))
+        if (showLabel) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(label, fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+        }
+    }
+}
+
+/**
+ * Scale for the on-screen widgets so they take the same share of the video as in the stream: the stream draws
+ * them at the screen's density on a frame [frameWidthPx] wide, the screen shows that frame [boxWidthPx] wide.
+ */
+internal fun previewWidgetScale(boxWidthPx: Int, frameWidthPx: Int): Float =
+    if (boxWidthPx <= 0 || frameWidthPx <= 0) 1f else (boxWidthPx.toFloat() / frameWidthPx).coerceIn(0.25f, 2f)
+
 internal fun shouldUseCompactWidgetEditButtons(
     isLandscape: Boolean,
     screenWidthDp: Int,
 ): Boolean = !isLandscape && screenWidthDp <= 420
+
+/** The result of a finished widget edit, shown while the saved settings are still [replaces]. */
+internal data class PendingWidgetSave(
+    val widgets: com.reaream.app.data.model.WidgetSettings,
+    val replaces: com.reaream.app.data.model.WidgetSettings,
+)
+
+internal fun widgetsToShow(
+    saved: com.reaream.app.data.model.WidgetSettings,
+    editing: com.reaream.app.data.model.WidgetSettings?,
+    pendingSave: PendingWidgetSave?,
+): com.reaream.app.data.model.WidgetSettings = when {
+    editing != null -> editing
+    pendingSave != null && saved == pendingSave.replaces -> pendingSave.widgets
+    else -> saved
+}
 
 @Composable
 private fun CompactEditHint(

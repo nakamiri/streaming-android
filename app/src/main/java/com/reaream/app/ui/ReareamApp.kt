@@ -22,7 +22,7 @@ fun ReareamApp(
     val currentLocation by viewModel.locationProvider.location.collectAsStateWithLifecycle()
     val currentAddress by viewModel.locationProvider.address.collectAsStateWithLifecycle()
     val speedKmh by viewModel.locationProvider.speedKmh.collectAsStateWithLifecycle()
-    val locationPermissionDenied by viewModel.locationProvider.permissionDenied.collectAsStateWithLifecycle()
+    val locationAccess by viewModel.locationProvider.access.collectAsStateWithLifecycle()
     val mapBitmap by viewModel.mapTileProvider.mapBitmap.collectAsStateWithLifecycle()
     val youtubeSetupError by viewModel.youtubeSetupError.collectAsStateWithLifecycle()
     val youtubeLiveUrl by viewModel.youtubeLiveUrl.collectAsStateWithLifecycle()
@@ -30,6 +30,12 @@ fun ReareamApp(
     val stopConfirmVisible by viewModel.stopConfirmVisible.collectAsStateWithLifecycle()
     val screenBlackoutEnabled by viewModel.screenBlackoutEnabled.collectAsStateWithLifecycle()
     val rtmpIngestStatus by viewModel.rtmpIngestStatus.collectAsStateWithLifecycle()
+    val youtubeAccount by viewModel.youtubeAuthManager.account.collectAsStateWithLifecycle()
+
+    // A new sign-in has no channel name yet; every screen shows the one fetched here.
+    LaunchedEffect(youtubeAccount) {
+        if (youtubeAccount?.channelName?.isBlank() == true) viewModel.youtubeApiClient.refreshSignedInChannel()
+    }
 
     // Handle system back: go to previous screen instead of exiting app
     BackHandler(enabled = currentScreen !is Screen.Stream) {
@@ -64,7 +70,7 @@ fun ReareamApp(
                 currentLocation = currentLocation,
                 currentAddress = currentAddress,
                 speedKmh = speedKmh,
-                locationPermissionDenied = locationPermissionDenied,
+                locationAccess = locationAccess,
                 mapBitmap = mapBitmap,
                 onUpdateWidgets = viewModel::updateWidgetSettings,
                 onPreviewWidgets = viewModel::previewWidgetSettings,
@@ -93,6 +99,7 @@ fun ReareamApp(
                 onBack = viewModel::navigateBack,
                 onSelectStream = viewModel::selectStream,
                 onDeleteStream = viewModel::deleteStream,
+                youtubeAccount = youtubeAccount,
             )
 
             is Screen.StreamEdit -> StreamEditScreen(
@@ -102,6 +109,7 @@ fun ReareamApp(
                 onBack = viewModel::navigateBack,
                 onSave = viewModel::updateStream,
                 youtubeAuthManager = viewModel.youtubeAuthManager,
+                youtubeAccount = youtubeAccount,
                 oauthCallback = viewModel.oauthCallback,
                 onSignOutYouTube = viewModel::signOutYouTube,
             )
@@ -145,6 +153,7 @@ fun ReareamApp(
                 },
                 youtubeAuthManager = viewModel.youtubeAuthManager,
                 youtubeApiClient = viewModel.youtubeApiClient,
+                youtubeAccount = youtubeAccount,
                 oauthCallback = viewModel.oauthCallback,
             )
         }

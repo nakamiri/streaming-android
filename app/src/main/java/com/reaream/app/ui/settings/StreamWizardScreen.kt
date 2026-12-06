@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.reaream.app.data.YouTubeAccount
 import com.reaream.app.data.YouTubeApiClient
 import com.reaream.app.data.YouTubeAuthManager
 import com.reaream.app.data.model.*
@@ -42,7 +43,7 @@ private enum class Platform(
         displayName = "YouTube",
         icon = Icons.Filled.PlayCircle,
         protocol = StreamProtocol.RTMP,
-        defaultUrl = "rtmp://a.rtmp.youtube.com/live2",
+        defaultUrl = YOUTUBE_RTMP_URL,
         defaultAudioBitrate = 128,
         videoCodec = VideoCodec.H264,
     ),
@@ -83,24 +84,21 @@ fun StreamWizardScreen(
     onSave: (StreamConfig) -> Unit,
     youtubeAuthManager: YouTubeAuthManager? = null,
     youtubeApiClient: YouTubeApiClient? = null,
+    youtubeAccount: YouTubeAccount? = null,
     oauthCallback: kotlinx.coroutines.flow.SharedFlow<Uri>? = null,
 ) {
     var step by remember { mutableIntStateOf(0) }
     var platform by remember { mutableStateOf<Platform?>(null) }
     var url by remember { mutableStateOf("") }
     var streamKey by remember { mutableStateOf("") }
+    var customProtocol by remember { mutableStateOf(StreamProtocol.RTMP) }
     var quality by remember { mutableStateOf(QualityPreset.STANDARD) }
 
     // YouTube OAuth state
     var useOAuth by remember { mutableStateOf(false) }
-    var isSignedIn by remember { mutableStateOf(youtubeAuthManager?.isSignedIn() == true) }
-    var channelName by remember { mutableStateOf(youtubeAuthManager?.getChannelName() ?: "") }
+    val isSignedIn = youtubeAccount != null
     var authError by remember { mutableStateOf<String?>(null) }
     var isAuthenticating by remember { mutableStateOf(false) }
-
-    // YouTube channel info (fetched after sign-in)
-    var channelId by remember { mutableStateOf("") }
-    var isLoadingChannel by remember { mutableStateOf(false) }
 
     // YouTube broadcast settings
     var broadcastTitle by remember { mutableStateOf("") }
@@ -112,6 +110,10 @@ fun StreamWizardScreen(
     var existingBroadcasts by remember { mutableStateOf<List<YouTubeApiClient.BroadcastInfo>>(emptyList()) }
     var selectedBroadcastId by remember { mutableStateOf<String?>(null) }
     var isLoadingBroadcasts by remember { mutableStateOf(false) }
+
+    var saveError by remember { mutableStateOf<String?>(null) }
+    // The error is about the inputs of an earlier step, so it goes away once the user leaves the last one.
+    LaunchedEffect(step) { saveError = null }
 
     val scope = rememberCoroutineScope()
 
@@ -134,11 +136,6 @@ fun StreamWizardScreen(
             isAuthenticating = true
             val success = youtubeAuthManager?.handleRedirect(uri) == true
             if (success) {
-                fetchChannelInfo(youtubeAuthManager, youtubeApiClient) { id, name ->
-                    channelId = id
-                    channelName = name
-                }
-                isSignedIn = true
                 authError = null
             } else {
                 authError = "認証に失敗しました。再試行してください。"
@@ -158,7 +155,7 @@ fun StreamWizardScreen(
     } else {
         when (currentStep) {
             0 -> platform != null
-            1 -> platform == Platform.CUSTOM || url.isNotBlank()
+            1 -> url.isNotBlank()
             2 -> true
             else -> true
         }
@@ -213,47 +210,52 @@ fun StreamWizardScreen(
                             Text("Next")
                         }
                     } else {
-                        Button(onClick = {
+                        Button(enabled = canProceed(step), onClick = {
                             val p = platform ?: return@Button
-                            if (isYouTubeOAuth) {
-                                val displayName = channelName.ifBlank { "OAuth" }
-                                onSave(
-                                    StreamConfig(
-                                        name = "YouTube ($displayName)",
-                                        url = "", // Will be set at stream start
-                                        streamKey = "",
-                                        protocol = p.protocol,
-                                        videoBitrate = quality.videoBitrate,
-                                        audioBitrate = p.defaultAudioBitrate,
-                                        resolution = quality.resolution,
-                                        fps = quality.fps,
-                                        videoCodec = p.videoCodec,
-                                        authType = AuthType.YOUTUBE_OAUTH,
-                                        youtubeChannelId = channelId,
-                                        youtubeChannelName = displayName,
-                                        youtubeBroadcastTitle = if (useExistingBroadcast) "" else broadcastTitle,
-                                        youtubePrivacy = privacy,
-                                        youtubeLatency = youtubeLatency,
-                                        youtubeAutoStart = youtubeAutoStart,
-                                        youtubeAutoStop = youtubeAutoStop,
-                                    )
+                            val config = if (isYouTubeOAuth) {
+                                val existingBroadcast = existingBroadcasts
+                                    .firstOrNull { it.id == selectedBroadcastId }
+                                    .takeIf { useExistingBroadcast }
+                                StreamConfig(
+                                    name = "YouTube",
+                                    url = "", // Will be set at stream start
+                                    streamKey = "",
+                                    protocol = p.protocol,
+                                    videoBitrate = quality.videoBitrate,
+                                    audioBitrate = p.defaultAudioBitrate,
+                                    resolution = quality.resolution,
+                                    fps = quality.fps,
+                                    videoCodec = p.videoCodec,
+                                    authType = AuthType.YOUTUBE_OAUTH,
+                                    youtubeBroadcastTitle = if (useExistingBroadcast) {
+                                        existingBroadcast?.title.orEmpty()
+                                    } else {
+                                        broadcastTitle
+                                    },
+                                    youtubeBroadcastId = existingBroadcast?.id.orEmpty(),
+                                    youtubePrivacy = privacy,
+                                    youtubeLatency = youtubeLatency,
+                                    youtubeAutoStart = youtubeAutoStart,
+                                    youtubeAutoStop = youtubeAutoStop,
                                 )
                             } else {
-                                onSave(
-                                    StreamConfig(
-                                        name = if (p == Platform.CUSTOM) "Custom" else p.displayName,
-                                        url = url,
-                                        streamKey = streamKey,
-                                        protocol = p.protocol,
-                                        videoBitrate = quality.videoBitrate,
-                                        audioBitrate = p.defaultAudioBitrate,
-                                        resolution = quality.resolution,
-                                        fps = quality.fps,
-                                        videoCodec = p.videoCodec,
-                                    )
+                                StreamConfig(
+                                    name = if (p == Platform.CUSTOM) "Custom" else p.displayName,
+                                    url = url,
+                                    streamKey = streamKey,
+                                    protocol = if (p == Platform.CUSTOM) customProtocol else p.protocol,
+                                    videoBitrate = quality.videoBitrate,
+                                    audioBitrate = p.defaultAudioBitrate,
+                                    resolution = quality.resolution,
+                                    fps = quality.fps,
+                                    videoCodec = p.videoCodec,
                                 )
+                            }.withEncoderLimits()
+                            saveError = config.saveValidationError()
+                            if (saveError == null) {
+                                onSave(config)
+                                onBack()
                             }
-                            onBack()
                         }) {
                             Text("Done")
                         }
@@ -275,6 +277,15 @@ fun StreamWizardScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 16.dp),
             )
+
+            saveError?.let { error ->
+                Text(
+                    error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
+                )
+            }
 
             // Step content
             AnimatedContent(
@@ -304,7 +315,7 @@ fun StreamWizardScreen(
                         if (isYouTubeOAuth) {
                             YouTubeAuthStep(
                                 isSignedIn = isSignedIn,
-                                channelName = channelName,
+                                channelName = youtubeAccount?.channelName.orEmpty(),
                                 authError = authError,
                                 isAuthenticating = isAuthenticating,
                                 onSignIn = {
@@ -312,9 +323,9 @@ fun StreamWizardScreen(
                                 },
                                 onSignOut = {
                                     youtubeAuthManager?.signOut()
-                                    isSignedIn = false
-                                    channelName = ""
-                                    channelId = ""
+                                    // Broadcasts listed so far belong to the account being left.
+                                    existingBroadcasts = emptyList()
+                                    selectedBroadcastId = null
                                 },
                             )
                         } else if (platform == Platform.YOUTUBE) {
@@ -330,6 +341,8 @@ fun StreamWizardScreen(
                         } else {
                             ConnectionStep(
                                 platform = platform,
+                                protocol = customProtocol,
+                                onProtocolChange = { customProtocol = it },
                                 url = url,
                                 streamKey = streamKey,
                                 onUrlChange = { url = it },
@@ -535,6 +548,8 @@ private fun PlatformStep(
 @Composable
 private fun ConnectionStep(
     platform: Platform?,
+    protocol: StreamProtocol,
+    onProtocolChange: (StreamProtocol) -> Unit,
     url: String,
     streamKey: String,
     onUrlChange: (String) -> Unit,
@@ -561,10 +576,34 @@ private fun ConnectionStep(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        if (platform == Platform.CUSTOM) {
+            // Same choices as the Protocol selector of StreamEditScreen.
+            Text("Protocol", style = MaterialTheme.typography.labelLarge)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                StreamProtocol.entries.forEachIndexed { index, proto ->
+                    SegmentedButton(
+                        selected = protocol == proto,
+                        onClick = { onProtocolChange(proto) },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = StreamProtocol.entries.size,
+                        ),
+                    ) {
+                        Text(proto.displayName)
+                    }
+                }
+            }
+        }
+
         OutlinedTextField(
             value = url,
             onValueChange = onUrlChange,
             label = { Text("Server URL") },
+            placeholder = if (platform == Platform.CUSTOM) {
+                { Text("${protocol.name.lowercase()}://") }
+            } else {
+                null
+            },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
@@ -771,6 +810,11 @@ private fun YouTubeAuthStep(
                     }
                 }
             }
+            Text(
+                YOUTUBE_ACCOUNT_SHARED_NOTE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         } else {
             if (isAuthenticating) {
                 Box(
@@ -1012,23 +1056,6 @@ private fun BroadcastStep(
     }
 }
 
-
-private suspend fun fetchChannelInfo(
-    authManager: YouTubeAuthManager?,
-    apiClient: YouTubeApiClient?,
-    onResult: (id: String, name: String) -> Unit,
-) {
-    apiClient?.listMyChannels()?.onSuccess { list ->
-        if (list.isNotEmpty()) {
-            authManager?.setChannelName(list[0].title)
-            onResult(list[0].id, list[0].title)
-        } else {
-            onResult("", "YouTube")
-        }
-    }?.onFailure {
-        onResult("", "YouTube")
-    }
-}
 
 @Composable
 private fun QualityStep(

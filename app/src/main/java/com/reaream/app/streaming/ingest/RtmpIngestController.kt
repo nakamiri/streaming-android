@@ -32,6 +32,9 @@ data class RtmpIngestStatus(
     val clientAddress: String? = null,
     val streamName: String? = null,
     val videoDescription: String? = null,
+    /** Size of the received picture; 0 until it is known. */
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
     val audioDescription: String? = null,
     val receivedFps: Int = 0,
     val error: String? = null,
@@ -184,6 +187,8 @@ class RtmpIngestController internal constructor(
                 clientAddress = null,
                 streamName = null,
                 videoDescription = null,
+                videoWidth = 0,
+                videoHeight = 0,
                 audioDescription = null,
                 receivedFps = 0,
                 error = error?.let { message -> "配信元との接続が切れました: $message" },
@@ -264,6 +269,8 @@ class RtmpIngestController internal constructor(
                 phase = RtmpIngestStatus.Phase.CONNECTED,
                 streamName = null,
                 videoDescription = null,
+                videoWidth = 0,
+                videoHeight = 0,
                 audioDescription = null,
                 receivedFps = 0,
             )
@@ -288,7 +295,13 @@ class RtmpIngestController internal constructor(
                     sourceWidth = w
                     sourceHeight = h
                     videoSink.onIngestSourceSize(w, h)
-                    _status.update { it.copy(videoDescription = describeVideo(config.codec, w, h, videoDecoder?.codecLabel)) }
+                    _status.update {
+                        it.copy(
+                            videoDescription = describeVideo(config.codec, w, h, videoDecoder?.codecLabel),
+                            videoWidth = w,
+                            videoHeight = h,
+                        )
+                    }
                 },
                 onFrameRendered = {
                     lastVideoFrameNs = nanoTime()
@@ -303,7 +316,12 @@ class RtmpIngestController internal constructor(
             videoConfig = config
             pendingVideoConfig = null
             _status.update {
-                it.copy(videoDescription = describeVideo(config.codec, width, height, decoder.codecLabel), error = null)
+                it.copy(
+                    videoDescription = describeVideo(config.codec, width, height, decoder.codecLabel),
+                    videoWidth = width,
+                    videoHeight = height,
+                    error = null,
+                )
             }
         } catch (e: Exception) {
             logger.error("Video decoder setup failed", e)

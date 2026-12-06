@@ -1,6 +1,7 @@
 package com.reaream.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
@@ -8,6 +9,9 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -17,6 +21,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.security.MessageDigest
 import java.security.SecureRandom
+
+/** Opens a store; if that fails, clears it with [reset] and opens it again. */
+internal fun <T> openOrReset(open: () -> T, reset: () -> Unit): T =
+    try {
+        open()
+    } catch (_: Exception) {
+        reset()
+        open()
+    }
 
 class YouTubeAuthManager(private val context: Context) {
 
@@ -40,17 +53,30 @@ class YouTubeAuthManager(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = OkHttpClient()
 
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
-
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        PREFS_NAME,
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    // A store whose keystore key is gone (data restored after a reinstall or on another device) means signed out.
+    private val prefs: SharedPreferences = openOrReset(
+        open = {
+            EncryptedSharedPreferences.create(
+                context,
+                PREFS_NAME,
+                MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        },
+        reset = {
+            Log.w(TAG, "Token store is unreadable, signing out")
+            context.deleteSharedPreferences(PREFS_NAME)
+        },
     )
+
+    private val _account = MutableStateFlow(readAccount())
+
+    /** The signed-in account, shared by every account-linked stream; null while signed out. */
+    val account: StateFlow<YouTubeAccount?> = _account.asStateFlow()
+
+    private fun readAccount(): YouTubeAccount? =
+        if (isSignedIn()) YouTubeAccount(getChannelName().orEmpty()) else null
 
     fun isConfigured(): Boolean = clientId.isNotBlank()
 
@@ -146,7 +172,10 @@ class YouTubeAuthManager(private val context: Context) {
                         if (refreshToken != null) putString(KEY_REFRESH_TOKEN, refreshToken)
                     }
                     .remove(KEY_CODE_VERIFIER) // Clean up
+                    // The new token may belong to another account, so the stored name is not its name.
+                    .remove(KEY_CHANNEL_NAME)
                     .apply()
+                _account.value = readAccount()
 
                 Log.d(TAG, "Token exchange successful")
                 true
@@ -218,10 +247,12 @@ class YouTubeAuthManager(private val context: Context) {
 
     fun setChannelName(name: String) {
         prefs.edit().putString(KEY_CHANNEL_NAME, name).apply()
+        _account.value = readAccount()
     }
 
     fun signOut() {
         prefs.edit().clear().apply()
+        _account.value = null
     }
 
     private fun generateCodeVerifier(): String {

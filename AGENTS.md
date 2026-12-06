@@ -104,10 +104,11 @@ adb shell screencap -p /sdcard/screen.png && adb pull /sdcard/screen.png /tmp/sc
 #   地図 — OpenStreetMap ミニマップ（ズーム 10-18、マーカー ON/OFF）
 
 # 編集モード（Widgets ボタン → 配置を編集）:
-#   各ウィジェットをドラッグで移動可能
+#   各ウィジェットをドラッグで移動可能。+/- とズームのボタンは、最後にタップかドラッグしたウィジェットにだけ出る（何もない場所をタップすると消える）
 #   位置は縦画面用と横画面用で別々に保存される（編集中の向きの位置だけが変わる。サイズは共通）
 #   +/- ボタンでサイズ変更（テキスト: 8-60, 地図: 60-400dp）
-#   地図ウィジェットは上部に🔍ズーム操作ボタンあり
+#   ボタンは選んだウィジェットの下（下に入らなければ上）に、プレビューの枠内へ収めて出る。地図は🔍ズーム操作ボタンが +/- の上に並ぶ
+#   RTMP 受信でウィジェットを縮小表示していても、ボタンの大きさは変わらない
 #   「Reset」で全ウィジェットのサイズと、編集中の向きの位置を初期値に戻す
 #   「Cancel」で今回の編集内容を破棄
 #   「Done」で編集内容を保存
@@ -135,6 +136,7 @@ adb shell pm grant com.reaream.app android.permission.ACCESS_FINE_LOCATION
 adb shell pm grant com.reaream.app android.permission.ACCESS_COARSE_LOCATION
 
 # 位置情報の権限取り消し（警告バナーのテスト用）
+# FINE だけ取り消すと「おおよそ」扱いになり、速度ウィジェットがオンのときだけ別のバナーが出る
 adb shell pm revoke com.reaream.app android.permission.ACCESS_FINE_LOCATION
 adb shell pm revoke com.reaream.app android.permission.ACCESS_COARSE_LOCATION
 ```
@@ -171,7 +173,7 @@ YouTube アカウント連携で配信する機能。Chrome Custom Tabs + PKCE O
 
 #### 配信復帰（途切れた場合）
 
-配信が途切れた場合（アプリがバックグラウンドに移動した等）:
+配信が途切れた場合（回線が切れた、アプリが終了した等）。アプリをバックグラウンドに回しただけでは途切れない（配信中はカメラも動き続ける）:
 1. アプリに戻る → 配信ボタンを押す
 2. ダイアログに「LIVE」ステータスの配信枠が表示される
 3. その枠を選択 → 既存ストリームの RTMP URL/キーを再取得して配信再開
@@ -189,8 +191,9 @@ YouTube アカウント連携で配信する機能。Chrome Custom Tabs + PKCE O
 #### アカウント切り替え
 
 Streams 一覧から OAuth ストリームを編集 (Edit アイコン) すると、アカウントセクションが表示される。
-- ログイン済みチャンネル名が表示される
-- 「切り替え」ボタン → `signOut()` 後に `launchAuthFlow()` → Chrome Custom Tab で再認証 → `oauthCallback` で `channelName` 更新 → Save で `youtubeChannelName` 保存
+- YouTube アカウントはアプリ全体で 1 つ。チャンネル名はログイン中のアカウント（`YouTubeAuthManager.account`）から表示し、未ログインなら「アカウント未連携」と出る
+- 「切り替え」ボタン → `signOut()` 後に `launchAuthFlow()` → Chrome Custom Tab で再認証。切り替えはアカウント連携したすべてのストリームに効く
+- 「YouTube 接続方法」でストリームキー方式に切り替えられる（連携に戻すにはウィザードで作り直す）
 
 #### アダプティブ品質
 
