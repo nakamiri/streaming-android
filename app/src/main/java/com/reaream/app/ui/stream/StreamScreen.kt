@@ -218,7 +218,9 @@ fun StreamScreen(
                 stabilizationMode = settings.camera.stabilizationMode,
                 torchEnabled = torchEnabled,
                 zoomRatio = zoomRatio,
-                fps = settings.currentStream.fps,
+                fps = settings.currentStream.fps.let { fps ->
+                    if (streamState.captureFpsLimit > 0) minOf(fps, streamState.captureFpsLimit) else fps
+                },
                 resolution = settings.currentStream.resolution,
                 onCameraZoomRange = { min, max ->
                     minZoomRatio = min

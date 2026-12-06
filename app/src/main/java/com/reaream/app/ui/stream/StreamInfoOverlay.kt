@@ -106,6 +106,8 @@ fun StreamInfoOverlay(
             ) {
                 ThermalMitigationChip(
                     enabled = streamState.thermalMitigationEnabled,
+                    automatic = streamState.thermalMitigationAutomatic,
+                    captureFpsLimit = streamState.captureFpsLimit,
                     onClick = onToggleThermalMitigation,
                 )
                 Icon(
@@ -222,6 +224,7 @@ fun StreamInfoOverlay(
     if (showThermalDetails) {
         ThermalDetailsDialog(
             enabled = streamState.thermalMitigationEnabled,
+            automatic = streamState.thermalMitigationAutomatic,
             screenBlackoutEnabled = screenBlackoutEnabled,
             batteryTemperatureC = batteryTemperatureC,
             onDismiss = { showThermalDetails = false },
@@ -291,6 +294,8 @@ private fun formatAudioLevelDb(level: Float): String {
 @Composable
 private fun ThermalMitigationChip(
     enabled: Boolean,
+    automatic: Boolean,
+    captureFpsLimit: Int,
     onClick: () -> Unit,
 ) {
     TextButton(
@@ -309,7 +314,12 @@ private fun ThermalMitigationChip(
         )
         Spacer(modifier = Modifier.width(4.dp))
         Text(
-            text = if (enabled) "熱対策 ON" else "熱対策",
+            text = when {
+                automatic && captureFpsLimit > 0 -> "熱対策 自動 ${captureFpsLimit}fps"
+                automatic -> "熱対策 自動"
+                enabled -> "熱対策 ON"
+                else -> "熱対策"
+            },
             fontSize = 10.sp,
             fontWeight = FontWeight.Medium,
         )
@@ -319,6 +329,7 @@ private fun ThermalMitigationChip(
 @Composable
 private fun ThermalDetailsDialog(
     enabled: Boolean,
+    automatic: Boolean,
     screenBlackoutEnabled: Boolean,
     batteryTemperatureC: Float?,
     onDismiss: () -> Unit,
@@ -333,6 +344,10 @@ private fun ThermalDetailsDialog(
                 Text("現在の熱対策では、配信を止めずに次の負荷を下げます。")
                 Text("・端末プレビューの更新頻度を下げて GPU 負荷を削減")
                 Text("・動画 bitrate を抑えて encoder と通信負荷を削減")
+                Text("端末が熱くなると自動で有効になります。さらに熱くなると、カメラの撮影を 30fps に下げます。端末が冷えると元に戻ります。")
+                if (automatic) {
+                    Text("いまは端末の温度が高いため、自動で有効になっています。", color = Color(0xFFFFB74D))
+                }
                 Text(
                     batteryTemperatureC?.let {
                         String.format(Locale.getDefault(), "端末温度の目安: %.1f°C", it)
@@ -353,6 +368,8 @@ private fun ThermalDetailsDialog(
                         Text("熱対策を有効化")
                         Switch(
                             checked = enabled,
+                            // While the device is hot the mitigation stays on whatever the switch says.
+                            enabled = !automatic,
                             onCheckedChange = { onToggleThermalMitigation() },
                         )
                     }

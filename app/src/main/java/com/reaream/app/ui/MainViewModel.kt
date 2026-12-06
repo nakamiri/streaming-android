@@ -3,6 +3,8 @@ package com.reaream.app.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -108,7 +110,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _screenBlackoutEnabled = MutableStateFlow(false)
     val screenBlackoutEnabled: StateFlow<Boolean> = _screenBlackoutEnabled.asStateFlow()
 
+    private var thermalStatusListener: PowerManager.OnThermalStatusChangedListener? = null
+
     init {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val powerManager = application.getSystemService(PowerManager::class.java)
+            val listener = PowerManager.OnThermalStatusChangedListener { streamingEngine.deviceThermalStatus = it }
+            streamingEngine.deviceThermalStatus = powerManager.currentThermalStatus
+            powerManager.addThermalStatusListener(application.mainExecutor, listener)
+            thermalStatusListener = listener
+        }
+
         // Sync widget settings and location data to streaming engine
         viewModelScope.launch {
             settings.collect { s ->
@@ -628,6 +640,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            thermalStatusListener?.let { getApplication<Application>().getSystemService(PowerManager::class.java).removeThermalStatusListener(it) }
+        }
         super.onCleared()
         stopStreamingResources()
         rtmpIngest.stop()

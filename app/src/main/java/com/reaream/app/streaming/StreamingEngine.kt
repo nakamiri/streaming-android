@@ -93,7 +93,15 @@ class StreamingEngine {
     private var goodQualityStreak: Int = 0
     private var configuredBitrateKbps: Int = 0
     private var currentAdaptiveBitrateKbps: Int = 0
-    private var thermalMitigationEnabled: Boolean = false
+    private var manualThermalMitigation: Boolean = false
+    private val thermalPolicy = ThermalPolicy(THERMAL_RELEASE_HOLD_NS)
+    private var secondsSinceThermalKeyFrame = 0
+
+    /** PowerManager.THERMAL_STATUS_* of the device; the owner keeps it current. */
+    @Volatile
+    var deviceThermalStatus: Int = 0
+    private val thermalMitigationEnabled: Boolean
+        get() = manualThermalMitigation || thermalPolicy.level != ThermalLevel.NORMAL
 
     private val videoFramesSentThisSecond = AtomicInteger(0)
     private val audioLevels = AudioLevelThrottle(AUDIO_LEVEL_INTERVAL_NS)
@@ -113,6 +121,10 @@ class StreamingEngine {
         val adaptiveBitrateKbps: Int = 0,
         val droppedFramesPerSec: Int = 0,
         val thermalMitigationEnabled: Boolean = false,
+        /** The mitigation is on because the device is hot, whatever the user chose. */
+        val thermalMitigationAutomatic: Boolean = false,
+        /** Highest capture frame rate allowed while the device is too hot; 0 when there is no limit. */
+        val captureFpsLimit: Int = 0,
         val inputAudioLevel: Float = 0f,
         val outputAudioLevel: Float = 0f,
         val reconnectAttempt: Int = 0,
@@ -137,7 +149,8 @@ class StreamingEngine {
         pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES * sessionAudioChannels)
         configuredBitrateKbps = config.videoBitrate
         currentAdaptiveBitrateKbps = 0
-        thermalMitigationEnabled = false
+        manualThermalMitigation = false
+        thermalPolicy.reset()
         poorQualityStreak = 0
         goodQualityStreak = 0
         totalBytesSent.set(0L)
@@ -219,11 +232,19 @@ class StreamingEngine {
     }
 
     fun toggleThermalMitigation() {
-        setThermalMitigationEnabled(!thermalMitigationEnabled)
+        // While the device is hot the mitigation stays on, so a tap must not flip the hidden manual choice.
+        if (thermalPolicy.level != ThermalLevel.NORMAL) return
+        setThermalMitigationEnabled(!manualThermalMitigation)
     }
 
     fun setThermalMitigationEnabled(enabled: Boolean) {
-        thermalMitigationEnabled = enabled
+        manualThermalMitigation = enabled
+        applyThermalMitigation()
+    }
+
+    private fun applyThermalMitigation() {
+        val enabled = thermalMitigationEnabled
+        val level = thermalPolicy.level
         glPipeline.setDisplayPreviewFpsCapWhileEncoding(
             if (enabled) THERMAL_PREVIEW_FPS_WHILE_ENCODING else NORMAL_PREVIEW_FPS_WHILE_ENCODING,
         )
@@ -231,8 +252,34 @@ class StreamingEngine {
         _state.update { it.copy(
             adaptiveBitrateKbps = currentAdaptiveBitrateKbps,
             thermalMitigationEnabled = enabled,
+            thermalMitigationAutomatic = level != ThermalLevel.NORMAL,
+            captureFpsLimit = if (isCaptureFpsLimited(level)) THERMAL_CAPTURE_FPS else 0,
         ) }
-        Log.i(TAG, "Thermal mitigation ${if (enabled) "enabled" else "disabled"}")
+        Log.i(TAG, "Thermal mitigation ${if (enabled) "enabled" else "disabled"} (manual=$manualThermalMitigation level=$level)")
+    }
+
+    /** Only the camera can be slowed down: video received over RTMP arrives at the sender's rate. */
+    private fun isCaptureFpsLimited(level: ThermalLevel): Boolean =
+        level == ThermalLevel.LOW_FPS && !glPipeline.isExternalSourceMode &&
+            (currentConfig?.fps ?: 0) > THERMAL_CAPTURE_FPS
+
+    private fun updateThermalLevel() {
+        val status = deviceThermalStatus
+        val before = thermalPolicy.level
+        val after = thermalPolicy.update(status, System.nanoTime())
+        if (after != before) {
+            Log.w(TAG, "Thermal level $before -> $after at device thermal status $status")
+            applyThermalMitigation()
+        }
+        // The encoder counts its key-frame interval in frames of the configured rate: at half the rate it doubles.
+        if (isCaptureFpsLimited(after)) {
+            if (++secondsSinceThermalKeyFrame >= KEY_FRAME_INTERVAL_SECONDS) {
+                secondsSinceThermalKeyFrame = 0
+                videoEncoder?.let(::requestVideoSyncFrame)
+            }
+        } else {
+            secondsSinceThermalKeyFrame = 0
+        }
     }
 
     fun stopStreaming() {
@@ -349,7 +396,7 @@ class StreamingEngine {
         val videoFormat = MediaFormat.createVideoFormat(videoMime, encW, encH).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, computeRequestedVideoBitrateKbps() * 1000)
             setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_FRAME_INTERVAL_SECONDS)
             setInteger(
                 MediaFormat.KEY_BITRATE_MODE,
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
@@ -662,7 +709,8 @@ class StreamingEngine {
         goodQualityStreak = 0
         configuredBitrateKbps = 0
         currentAdaptiveBitrateKbps = 0
-        thermalMitigationEnabled = false
+        manualThermalMitigation = false
+        thermalPolicy.reset()
         videoFramesSentThisSecond.set(0)
         videoFramesDroppedThisSecond.set(0)
         glPipeline.framesRendered.set(0)
@@ -709,6 +757,7 @@ class StreamingEngine {
                 if (dropped > 0) {
                     Log.w(TAG, "Dropped frames in the last second: send=$sendDropped render=$renderDropped (sent $fps)")
                 }
+                updateThermalLevel()
 
                 val ratio = if (configuredBitrateKbps > 0) {
                     bitrateKbps.toFloat() / configuredBitrateKbps
@@ -947,6 +996,9 @@ class StreamingEngine {
         private const val TAG = "StreamingEngine"
         private const val NORMAL_PREVIEW_FPS_WHILE_ENCODING = 30
         private const val THERMAL_PREVIEW_FPS_WHILE_ENCODING = 15
+        private const val THERMAL_CAPTURE_FPS = 30
+        private const val KEY_FRAME_INTERVAL_SECONDS = 2
+        private const val THERMAL_RELEASE_HOLD_NS = 60_000_000_000L
         private const val SYNC_FRAME_REQUEST_INTERVAL_NS = 500_000_000L
         private const val AUDIO_LEVEL_INTERVAL_NS = 100_000_000L
         private const val AUDIO_SAMPLE_RATE = 44_100
