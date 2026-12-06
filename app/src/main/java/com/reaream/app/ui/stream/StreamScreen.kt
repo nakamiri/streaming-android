@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -194,6 +195,17 @@ fun StreamScreen(
         previewHeight,
         isLandscape = if (videoFromRtmp) widgetsLandscape else isLandscape,
     )
+    var previewBoxWidthPx by remember { mutableIntStateOf(0) }
+    val frameWidthPx = when {
+        streamState.isStreaming && streamState.videoWidth > 0 -> streamState.videoWidth
+        widgetsLandscape -> maxOf(fallbackWidth, fallbackHeight)
+        else -> minOf(fallbackWidth, fallbackHeight)
+    }
+    val widgetScale = if (videoFromRtmp && currentWidgets.scalePreviewToVideo) {
+        previewWidgetScale(previewBoxWidthPx, frameWidthPx)
+    } else {
+        1f
+    }
     val compactEditButtons = shouldUseCompactWidgetEditButtons(
         isLandscape = isLandscape,
         screenWidthDp = configuration.screenWidthDp,
@@ -217,7 +229,8 @@ fun StreamScreen(
                     } else {
                         Modifier.fillMaxWidth().aspectRatio(safeAspect)
                     }
-                ),
+                )
+                .onSizeChanged { previewBoxWidthPx = it.width },
         ) {
             CameraPreview(
                 engine = engine,
@@ -238,18 +251,26 @@ fun StreamScreen(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            WidgetOverlay(
-                widgetSettings = currentWidgets,
-                currentLocation = currentLocation,
-                currentAddress = currentAddress,
-                speedKmh = speedKmh,
-                mapBitmap = mapBitmap,
-                locationAccess = locationAccess,
-                isEditMode = widgetEditMode,
-                landscapeLayout = widgetsLandscape,
-                onUpdateWidgets = ::updateEditingWidgets,
-                onRecheckPermission = onRecheckPermission,
-            )
+            val screenDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides androidx.compose.ui.unit.Density(
+                    screenDensity.density * widgetScale,
+                    screenDensity.fontScale,
+                ),
+            ) {
+                WidgetOverlay(
+                    widgetSettings = currentWidgets,
+                    currentLocation = currentLocation,
+                    currentAddress = currentAddress,
+                    speedKmh = speedKmh,
+                    mapBitmap = mapBitmap,
+                    locationAccess = locationAccess,
+                    isEditMode = widgetEditMode,
+                    landscapeLayout = widgetsLandscape,
+                    onUpdateWidgets = ::updateEditingWidgets,
+                    onRecheckPermission = onRecheckPermission,
+                )
+            }
 
             if (rtmpIngestActive && !widgetEditMode) {
                 RtmpIngestOverlay(
@@ -1322,6 +1343,13 @@ internal fun widgetLayoutIsLandscape(
     videoFromRtmp -> receivedHeight <= receivedWidth
     else -> screenLandscape
 }
+
+/**
+ * Scale for the on-screen widgets so they take the same share of the video as in the stream: the stream draws
+ * them at the screen's density on a frame [frameWidthPx] wide, the screen shows that frame [boxWidthPx] wide.
+ */
+internal fun previewWidgetScale(boxWidthPx: Int, frameWidthPx: Int): Float =
+    if (boxWidthPx <= 0 || frameWidthPx <= 0) 1f else (boxWidthPx.toFloat() / frameWidthPx).coerceIn(0.25f, 2f)
 
 internal fun shouldUseCompactWidgetEditButtons(
     isLandscape: Boolean,

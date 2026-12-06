@@ -93,6 +93,8 @@ data class WidgetSettings(
     val locationWidget: LocationWidgetConfig = LocationWidgetConfig(),
     val speedWidget: SpeedWidgetConfig = SpeedWidgetConfig(),
     val mapWidget: MapWidgetConfig = MapWidgetConfig(),
+    /** RTMP receive: draw the on-screen widgets at the scale the video is shown at, so they look as in the stream. */
+    val scalePreviewToVideo: Boolean = true,
 ) {
     /** Default sizes, and default positions for the given orientation; the other orientation is kept. */
     fun withDefaultLayout(landscape: Boolean): WidgetSettings {

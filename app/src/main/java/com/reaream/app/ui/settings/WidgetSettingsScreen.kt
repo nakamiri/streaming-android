@@ -39,6 +39,13 @@ fun WidgetSettingsScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState()),
         ) {
+            SwitchItem(
+                title = "プレビューを配信映像と同じ比率で表示",
+                subtitle = "RTMP 受信のとき、画面のウィジェットを映像の表示サイズに合わせて拡大縮小する。配信映像は変わらない",
+                checked = widgets.scalePreviewToVideo,
+                onCheckedChange = { onUpdate(widgets.copy(scalePreviewToVideo = it)) },
+            )
+
             // Clock Widget Section
             Text(
                 text = "時計",

@@ -108,4 +108,26 @@ class StreamScreenTest {
     fun `an upright RTMP picture gets the portrait layout`() {
         assertFalse(layout(screenLandscape = true, videoFromRtmp = true, received = 1080 to 1920))
     }
+
+    @Test
+    fun `a 1920 wide frame shown 1080 wide shrinks the widgets by the same ratio`() {
+        assertEquals(0.5625f, previewWidgetScale(boxWidthPx = 1080, frameWidthPx = 1920), 0.0001f)
+    }
+
+    @Test
+    fun `a frame shown at its own width keeps the widgets as they are`() {
+        assertEquals(1f, previewWidgetScale(boxWidthPx = 1080, frameWidthPx = 1080), 0.0001f)
+    }
+
+    @Test
+    fun `the widgets are not scaled before the preview has a size`() {
+        assertEquals(1f, previewWidgetScale(boxWidthPx = 0, frameWidthPx = 1920), 0.0001f)
+        assertEquals(1f, previewWidgetScale(boxWidthPx = 1080, frameWidthPx = 0), 0.0001f)
+    }
+
+    @Test
+    fun `the scale stays within a usable range`() {
+        assertEquals(0.25f, previewWidgetScale(boxWidthPx = 100, frameWidthPx = 3840), 0.0001f)
+        assertEquals(2f, previewWidgetScale(boxWidthPx = 2400, frameWidthPx = 640), 0.0001f)
+    }
 }
