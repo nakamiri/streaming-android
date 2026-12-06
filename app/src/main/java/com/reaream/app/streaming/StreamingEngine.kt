@@ -96,6 +96,7 @@ class StreamingEngine {
     private var thermalMitigationEnabled: Boolean = false
 
     private val videoFramesSentThisSecond = AtomicInteger(0)
+    private val audioLevels = AudioLevelThrottle(AUDIO_LEVEL_INTERVAL_NS)
     private val videoFramesDroppedThisSecond = AtomicInteger(0)
     private val sessionVersion = AtomicInteger(0)
 
@@ -143,6 +144,7 @@ class StreamingEngine {
         audioClock.reset()
         videoClock.reset()
         videoNeedsKeyFrame = false
+        audioLevels.reset()
         videoFramesSentThisSecond.set(0)
         videoFramesDroppedThisSecond.set(0)
         latestVideoCodecConfig = null
@@ -265,7 +267,10 @@ class StreamingEngine {
 
     fun onAudioData(buffer: ByteArray, presentationTimeUs: Long, inputLevel: Float, outputLevel: Float) {
         if (!_state.value.isStreaming) return
-        _state.update { if (it.isStreaming) it.copy(inputAudioLevel = inputLevel, outputAudioLevel = outputLevel) else it }
+        // Every state change recomposes the stream screen, so levels are not published per audio buffer.
+        audioLevels.offer(inputLevel, outputLevel) { input, output ->
+            _state.update { if (it.isStreaming) it.copy(inputAudioLevel = input, outputAudioLevel = output) else it }
+        }
         val relativeUs = audioClock.align(presentationTimeUs, streamTimeUs())
         try {
             synchronized(audioEncoderLock) {
@@ -943,6 +948,7 @@ class StreamingEngine {
         private const val AUDIO_PCM_BYTES_PER_SAMPLE = 2
         private const val AUDIO_AAC_SAMPLES_PER_FRAME = 1024
         private const val AUDIO_AAC_FRAME_BYTES = AUDIO_AAC_SAMPLES_PER_FRAME * AUDIO_PCM_BYTES_PER_SAMPLE
+        private const val AUDIO_LEVEL_INTERVAL_NS = 100_000_000L
     }
 }
 
