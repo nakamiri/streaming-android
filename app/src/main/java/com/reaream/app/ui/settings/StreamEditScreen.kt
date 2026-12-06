@@ -40,6 +40,7 @@ fun StreamEditScreen(
 ) {
     val stream = settings.streams.getOrElse(streamIndex) { StreamConfig() }
 
+    var saveError by remember { mutableStateOf<String?>(null) }
     var name by remember(stream) { mutableStateOf(stream.name) }
     var url by remember(stream) { mutableStateOf(stream.url) }
     var streamKey by remember(stream) { mutableStateOf(stream.streamKey) }
@@ -95,39 +96,40 @@ fun StreamEditScreen(
                 },
                 actions = {
                     TextButton(onClick = {
-                        onSave(
-                            streamIndex,
-                            stream.copy(
-                                name = name,
-                                url = url,
-                                streamKey = streamKey,
-                                protocol = protocol,
-                                videoBitrate = videoBitrate.toIntOrNull() ?: 5000,
-                                audioBitrate = audioBitrate.toIntOrNull() ?: 128,
-                                resolution = resolution,
-                                fps = fps.toIntOrNull() ?: 30,
-                                videoCodec = videoCodec,
-                                srtLatency = srtLatency.toIntOrNull() ?: 2000,
-                                adaptiveBitrate = adaptiveBitrate,
-                                autoReconnect = autoReconnect,
-                                autoReconnectAttempts =
-                                    (autoReconnectAttempts.toIntOrNull()
-                                        ?: DEFAULT_AUTO_RECONNECT_ATTEMPTS)
-                                        .clampAutoReconnectAttempts(),
-                                autoReconnectDelaySeconds =
-                                    (autoReconnectDelaySeconds.toIntOrNull()
-                                        ?: DEFAULT_AUTO_RECONNECT_DELAY_SECONDS)
-                                        .clampAutoReconnectDelaySeconds(),
-                                authType = authType,
-                                youtubeBroadcastTitle = stream.youtubeBroadcastTitle,
-                                youtubeBroadcastId = youtubeBroadcastId,
-                                youtubePrivacy = stream.youtubePrivacy,
-                                youtubeLatency = youtubeLatency,
-                                youtubeAutoStart = youtubeAutoStart,
-                                youtubeAutoStop = youtubeAutoStop,
-                            ).withEncoderLimits()
-                        )
-                        onBack()
+                        val edited = stream.copy(
+                            name = name,
+                            url = url,
+                            streamKey = streamKey,
+                            protocol = protocol,
+                            videoBitrate = videoBitrate.toIntOrNull() ?: 5000,
+                            audioBitrate = audioBitrate.toIntOrNull() ?: 128,
+                            resolution = resolution,
+                            fps = fps.toIntOrNull() ?: 30,
+                            videoCodec = videoCodec,
+                            srtLatency = srtLatency.toIntOrNull() ?: 2000,
+                            adaptiveBitrate = adaptiveBitrate,
+                            autoReconnect = autoReconnect,
+                            autoReconnectAttempts =
+                                (autoReconnectAttempts.toIntOrNull()
+                                    ?: DEFAULT_AUTO_RECONNECT_ATTEMPTS)
+                                    .clampAutoReconnectAttempts(),
+                            autoReconnectDelaySeconds =
+                                (autoReconnectDelaySeconds.toIntOrNull()
+                                    ?: DEFAULT_AUTO_RECONNECT_DELAY_SECONDS)
+                                    .clampAutoReconnectDelaySeconds(),
+                            authType = authType,
+                            youtubeBroadcastTitle = stream.youtubeBroadcastTitle,
+                            youtubeBroadcastId = youtubeBroadcastId,
+                            youtubePrivacy = stream.youtubePrivacy,
+                            youtubeLatency = youtubeLatency,
+                            youtubeAutoStart = youtubeAutoStart,
+                            youtubeAutoStop = youtubeAutoStop,
+                        ).withEncoderLimits()
+                        saveError = edited.editValidationError()
+                        if (saveError == null) {
+                            onSave(streamIndex, edited)
+                            onBack()
+                        }
                     }) {
                         Text("Save")
                     }
@@ -143,6 +145,9 @@ fun StreamEditScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            saveError?.let { error ->
+                Text(text = error, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+            }
             if (isStreaming && streamIndex == settings.selectedStreamIndex) {
                 Text(
                     text = "配信中です。Video Bitrate / Audio Bitrate / アダプティブ品質は即時反映されます。URL・解像度・FPS・Codec は次回開始時に反映されます。",
@@ -447,7 +452,7 @@ fun StreamEditScreen(
             when {
                 protocol == StreamProtocol.RIST -> {
                     Text(
-                        text = "RIST はまだ実装されていません。保存はできますが、開始時にエラーになります。",
+                        text = "RIST はまだ実装されていません。保存できません。",
                         color = MaterialTheme.colorScheme.error,
                         fontSize = 12.sp,
                     )

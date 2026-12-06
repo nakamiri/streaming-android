@@ -113,3 +113,7 @@ fun StreamConfig.saveValidationError(): String? {
 }
 
 const val YOUTUBE_RTMP_URL = "rtmp://a.rtmp.youtube.com/live2"
+
+/** What stops an edited stream from being saved; a blank URL is allowed so a stream can be filled in later. */
+fun StreamConfig.editValidationError(): String? =
+    (if (url.isBlank()) copy(url = YOUTUBE_RTMP_URL) else this).startValidationError()

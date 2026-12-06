@@ -238,4 +238,16 @@ class StreamConfigTest {
 
         assertEquals(config, config.withEncoderLimits())
     }
+
+    @Test
+    fun `editValidationError accepts a stream whose url is still blank`() {
+        assertNull(StreamConfig(url = "").editValidationError())
+    }
+
+    @Test
+    fun `editValidationError rejects a protocol that cannot start even without a url`() {
+        val rist = StreamConfig(url = "", protocol = StreamProtocol.RIST)
+
+        assertTrue(rist.editValidationError()!!.contains("RIST"))
+    }
 }
