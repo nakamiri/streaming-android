@@ -23,6 +23,7 @@ class RtmpConnection(
     private var videoHeight: Int = 1080,
     private val sampleRate: Int = 44100,
     private val stereo: Boolean = false,
+    private val fps: Int = 30,
 ) : StreamConnection {
 
     private var rtmpClient: RtmpClient? = null
@@ -80,7 +81,11 @@ class RtmpConnection(
             })
 
             client.setVideoResolution(videoWidth, videoHeight)
+            // onMetaData announces 30 fps unless told otherwise.
+            client.setFps(fps)
             client.setAudioInfo(sampleRate, isStereo = stereo)
+            // The library logs every packet it writes: over 100 lines a second at 60 fps.
+            client.setLogs(false)
 
             rtmpClient = client
             videoInfoSent = false

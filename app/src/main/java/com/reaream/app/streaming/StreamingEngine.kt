@@ -605,6 +605,7 @@ class StreamingEngine {
             StreamProtocol.RIST -> throw UnsupportedOperationException("RIST 配信はまだ実装されていません。")
         }
     }
+                fps = config.fps,
 
     private fun buildStreamUrl(config: StreamConfig): String {
         val base = config.url.trimEnd('/')
