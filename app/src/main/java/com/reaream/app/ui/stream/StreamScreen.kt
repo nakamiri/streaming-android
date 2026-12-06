@@ -181,10 +181,12 @@ fun StreamScreen(
     val previewHeight = if (streamState.videoHeight > 0) streamState.videoHeight else fallbackHeight
     val safeAspect = computeVideoAspectRatio(previewWidth, previewHeight, isLandscape)
     // The encoder's frame can differ from the screen (RTMP receive with the phone upright).
-    val widgetsLandscape = if (streamState.isStreaming && streamState.videoWidth > 0 && streamState.videoHeight > 0) {
-        com.reaream.app.data.model.isLandscapeFrame(streamState.videoWidth, streamState.videoHeight)
-    } else {
-        isLandscape
+    val widgetsLandscape = when {
+        streamState.isStreaming && streamState.videoWidth > 0 && streamState.videoHeight > 0 ->
+            com.reaream.app.data.model.isLandscapeFrame(streamState.videoWidth, streamState.videoHeight)
+        // Before going live, lay the widgets out for the frame the stream will have: it follows the received picture.
+        videoFromRtmp -> rtmpIngestStatus.videoHeight <= rtmpIngestStatus.videoWidth
+        else -> isLandscape
     }
     val compactEditButtons = shouldUseCompactWidgetEditButtons(
         isLandscape = isLandscape,
