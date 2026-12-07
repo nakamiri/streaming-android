@@ -220,10 +220,7 @@ class ExternalAudioPacer(
         return nsToFrames(lagNs - targetLagNs).coerceAtLeast(0L)
     }
 
-    /**
-     * How many of the [frames] arriving now to drop. All of them past [maxLeadNs] ahead of real
-     * time; past [targetLeadNs], a small share of each buffer until the lead is back to the target.
-     */
+    /** Frames of [frames] to drop: all past [maxLeadNs] ahead, a small share past [targetLeadNs]. */
     fun framesToDrop(elapsedNs: Long, framesCaptured: Long, frames: Int): Int {
         val leadNs = framesToNs(framesCaptured) - elapsedNs
         if (leadNs > maxLeadNs) return frames

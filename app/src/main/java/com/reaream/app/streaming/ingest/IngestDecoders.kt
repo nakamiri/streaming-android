@@ -62,8 +62,8 @@ internal object MediaCodecDecoderFactory : IngestDecoderFactory {
 
 /**
  * Base for a MediaCodec decoder fed from a bounded queue with dedicated
- * input/output threads. When the queue overflows, it is cleared and video waits
- * for the next key frame so the decoder never sees broken references.
+ * input/output threads. When the queue overflows, it is cleared and video resumes
+ * at a key frame (the overflowing one if it is) so the decoder never sees broken references.
  */
 internal abstract class QueuedDecoder(
     private val name: String,
