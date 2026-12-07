@@ -24,6 +24,7 @@ import com.reaream.app.streaming.StreamingEngine
 import com.reaream.app.streaming.ingest.IngestVideoSink
 import com.reaream.app.streaming.ingest.RtmpIngestController
 import com.reaream.app.streaming.ingest.RtmpIngestStatus
+import com.reaream.app.streaming.ingest.systemInterfaceAddresses
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -53,6 +54,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             override fun renderHeldFrame() = streamingEngine.glPipeline.renderHeldFrame()
         },
         onPcm = audioCapture::pushExternalPcm,
+        addressProvider = {
+            systemInterfaceAddresses(application.getSystemService(android.net.ConnectivityManager::class.java))
+        },
     )
     val rtmpIngestStatus: StateFlow<RtmpIngestStatus> = rtmpIngest.status
 

@@ -158,20 +158,23 @@ object IngestAddresses {
     private val HOTSPOT_PREFIXES = listOf("ap", "swlan", "softap", "wlan1", "wigig")
     private val EXCLUDED_PREFIXES = listOf("rmnet", "ccmni", "v4-", "dummy", "tun", "lo", "p2p-dev", "ip6tnl", "clat")
 
-    /** One IPv4 address of a network interface. */
-    data class InterfaceAddress(val interfaceName: String, val address: String)
+    /** One IPv4 address of a network interface; [isWifiClient] when it is the phone's own Wi-Fi connection. */
+    data class InterfaceAddress(val interfaceName: String, val address: String, val isWifiClient: Boolean = false)
 
     /**
      * Picks addresses the RTMP source can reach, best first: tethering hotspot interfaces,
      * then Wi-Fi/Ethernet. Mobile data, loopback and link-local addresses are dropped.
      */
-    fun rankReceiveAddresses(addresses: List<InterfaceAddress>): List<String> =
-        addresses
+    fun rankReceiveAddresses(addresses: List<InterfaceAddress>): List<String> {
+        // With Wi-Fi connected, the hotspot is another wlan interface (wlan2 on a Pixel).
+        val wifiClientKnown = addresses.any { it.isWifiClient }
+        return addresses
             .filter { isUsableIpv4(it.address) }
             .filterNot { candidate -> EXCLUDED_PREFIXES.any { candidate.interfaceName.startsWith(it) } }
             .sortedBy { candidate ->
                 when {
                     HOTSPOT_PREFIXES.any { candidate.interfaceName.startsWith(it) } -> 0
+                    candidate.interfaceName.startsWith("wlan") && wifiClientKnown && !candidate.isWifiClient -> 0
                     candidate.interfaceName.startsWith("wlan") -> 1
                     candidate.interfaceName.startsWith("eth") -> 2
                     else -> 3
@@ -179,6 +182,7 @@ object IngestAddresses {
             }
             .map { it.address }
             .distinct()
+    }
 
     fun buildUrl(host: String, port: Int, streamKey: String = DEFAULT_STREAM_KEY): String {
         return "rtmp://$host:$port/$DEFAULT_APP/$streamKey"
