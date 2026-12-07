@@ -136,16 +136,28 @@ class ExternalPcmFeedTest {
     @Test
     fun `input that runs too far ahead of real time is dropped`() {
         feed.start()
-        repeat(5) { feed.push(pcm(4_410)) } // 500 ms at once
+        feed.push(pcm(22_491)) // 510 ms at once
 
         feed.push(pcm(441))
-        assertEquals("501 ms ahead", 6, emitted.size)
-        feed.push(pcm(441))
-        assertEquals(6, emitted.size)
+        assertEquals(1, emitted.size)
 
-        advanceMs(100)
+        advanceMs(100) // 410 ms ahead: only trimmed
         feed.push(pcm(441))
-        assertEquals(7, emitted.size)
+        assertEquals((441 - 22) * 4, emitted.last().pcm.size)
+    }
+
+    @Test
+    fun `audio that stays ahead after a burst returns to the target lead`() {
+        feed.start()
+        feed.push(pcm(22_050)) // 500 ms burst, then the source keeps real time
+        repeat(1_000) {
+            advanceMs(20)
+            feed.push(pcm(882))
+        }
+
+        val emittedFrames = emitted.sumOf { it.pcm.size / 4 }.toLong()
+        val leadMs = emittedFrames * 1_000 / sampleRate - 20_000
+        assertTrue("lead $leadMs ms", leadMs in 100..125)
     }
 
     @Test

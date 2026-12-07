@@ -1,6 +1,7 @@
 package com.reaream.app.streaming
 
 import com.reaream.app.streaming.ingest.ExternalAudioPacer
+import com.reaream.app.streaming.ingest.dropFramesEvenly
 
 /**
  * Audio input for RTMP receive mode: 44.1 kHz stereo PCM16 pushed from the ingest decoder,
@@ -8,7 +9,8 @@ import com.reaream.app.streaming.ingest.ExternalAudioPacer
  * as stereo, or downmixed to mono when the outgoing stream is mono.
  *
  * Timestamps count emitted samples. When the source's audio stalls, [fillSilence] adds
- * silence so the stream doesn't fall behind; input that runs too far ahead is dropped.
+ * silence so the stream doesn't fall behind; input that runs ahead is thinned back to the
+ * pacer's target, or dropped whole when it is far ahead.
  * Mute and gain apply to everything emitted, like the microphone path.
  */
 internal class ExternalPcmFeed(
@@ -51,11 +53,15 @@ internal class ExternalPcmFeed(
         if (size <= 0) return
         synchronized(lock) {
             if (!active) return
-            if (pacer.shouldDrop(nanoTime() - startNs, framesEmitted)) return
+            val frames = size / INPUT_BYTES_PER_FRAME
+            val drop = pacer.framesToDrop(nanoTime() - startNs, framesEmitted, frames)
+            if (drop >= frames) return
+            val input = if (drop > 0) dropFramesEvenly(pcm, frames, INPUT_BYTES_PER_FRAME, drop) else pcm
+            val inputSize = (frames - drop) * INPUT_BYTES_PER_FRAME
             if (outputChannels == 2) {
-                emitLocked(pcm, size)
+                emitLocked(input, inputSize)
             } else {
-                val mono = stereoToMonoPcm16(pcm, size)
+                val mono = stereoToMonoPcm16(input, inputSize)
                 emitLocked(mono, mono.size)
             }
         }

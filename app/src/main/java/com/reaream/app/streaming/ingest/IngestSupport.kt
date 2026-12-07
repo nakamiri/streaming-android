@@ -211,6 +211,7 @@ class ExternalAudioPacer(
     private val maxLagNs: Long = 300_000_000L,
     private val targetLagNs: Long = 100_000_000L,
     private val maxLeadNs: Long = 500_000_000L,
+    private val targetLeadNs: Long = 100_000_000L,
 ) {
     /** Number of silent frames to insert so the stream stays at most [maxLagNs] behind real time. */
     fun silenceFramesNeeded(elapsedNs: Long, framesCaptured: Long): Long {
@@ -219,11 +220,35 @@ class ExternalAudioPacer(
         return nsToFrames(lagNs - targetLagNs).coerceAtLeast(0L)
     }
 
-    /** True when the stream is already more than [maxLeadNs] ahead of real time. */
-    fun shouldDrop(elapsedNs: Long, framesCaptured: Long): Boolean =
-        framesToNs(framesCaptured) - elapsedNs > maxLeadNs
+    /**
+     * How many of the [frames] arriving now to drop. All of them past [maxLeadNs] ahead of real
+     * time; past [targetLeadNs], a small share of each buffer until the lead is back to the target.
+     */
+    fun framesToDrop(elapsedNs: Long, framesCaptured: Long, frames: Int): Int {
+        val leadNs = framesToNs(framesCaptured) - elapsedNs
+        if (leadNs > maxLeadNs) return frames
+        if (leadNs <= targetLeadNs) return 0
+        return minOf(nsToFrames(leadNs - targetLeadNs), (frames / CATCH_UP_DIVISOR).toLong()).toInt()
+    }
 
     private fun framesToNs(frames: Long): Long = frames * 1_000_000_000L / sampleRate
 
     private fun nsToFrames(ns: Long): Long = ns * sampleRate / 1_000_000_000L
+
+    private companion object {
+        /** Dropping 1 frame in 20 plays 5% fast: a lead of 400 ms is gone in about 8 s, with the pitch raised by under a semitone meanwhile. */
+        const val CATCH_UP_DIVISOR = 20
+    }
+}
+
+/** Removes [drop] of the [frames] frames, spread evenly so no audible gap is cut out. */
+internal fun dropFramesEvenly(pcm: ByteArray, frames: Int, bytesPerFrame: Int, drop: Int): ByteArray {
+    val out = ByteArray((frames - drop) * bytesPerFrame)
+    var at = 0
+    for (i in 0 until frames) {
+        if ((i + 1L) * drop / frames != i.toLong() * drop / frames) continue
+        System.arraycopy(pcm, i * bytesPerFrame, out, at, bytesPerFrame)
+        at += bytesPerFrame
+    }
+    return out
 }
