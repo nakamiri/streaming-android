@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,6 +74,8 @@ fun WidgetOverlay(
     // Edit controls of neighbouring widgets overlap, so only the widget touched last shows them.
     var selectedWidget by remember { mutableStateOf<EditableWidget?>(null) }
     LaunchedEffect(isEditMode) { if (!isEditMode) selectedWidget = null }
+    // Where each widget is, so a selected widget's buttons can keep off the others.
+    val widgetBounds = remember { mutableStateMapOf<EditableWidget, IntRect>() }
 
     Box(
         modifier = modifier
@@ -92,6 +95,8 @@ fun WidgetOverlay(
                 controlsDensity = controlsDensity,
                 isEditMode = isEditMode,
                 selected = selectedWidget == EditableWidget.MAP,
+                obstacles = widgetBounds.filterKeys { it != EditableWidget.MAP }.values.toList(),
+                onBounds = { if (it == null) widgetBounds.remove(EditableWidget.MAP) else widgetBounds[EditableWidget.MAP] = it },
                 onSelect = { selectedWidget = EditableWidget.MAP },
                 minSize = 60,
                 maxSize = 400,
@@ -149,6 +154,8 @@ fun WidgetOverlay(
                 controlsDensity = controlsDensity,
                 isEditMode = isEditMode,
                 selected = selectedWidget == EditableWidget.CLOCK,
+                obstacles = widgetBounds.filterKeys { it != EditableWidget.CLOCK }.values.toList(),
+                onBounds = { if (it == null) widgetBounds.remove(EditableWidget.CLOCK) else widgetBounds[EditableWidget.CLOCK] = it },
                 onSelect = { selectedWidget = EditableWidget.CLOCK },
                 onPositionChange = { newX, newY ->
                     val w = currentWidgets
@@ -181,6 +188,8 @@ fun WidgetOverlay(
                 controlsDensity = controlsDensity,
                     isEditMode = isEditMode,
                     selected = selectedWidget == EditableWidget.LOCATION,
+                    obstacles = widgetBounds.filterKeys { it != EditableWidget.LOCATION }.values.toList(),
+                    onBounds = { if (it == null) widgetBounds.remove(EditableWidget.LOCATION) else widgetBounds[EditableWidget.LOCATION] = it },
                     onSelect = { selectedWidget = EditableWidget.LOCATION },
                     onPositionChange = { newX, newY ->
                         val w = currentWidgets
@@ -209,6 +218,8 @@ fun WidgetOverlay(
                 controlsDensity = controlsDensity,
                 isEditMode = isEditMode,
                 selected = selectedWidget == EditableWidget.SPEED,
+                obstacles = widgetBounds.filterKeys { it != EditableWidget.SPEED }.values.toList(),
+                onBounds = { if (it == null) widgetBounds.remove(EditableWidget.SPEED) else widgetBounds[EditableWidget.SPEED] = it },
                 onSelect = { selectedWidget = EditableWidget.SPEED },
                 onPositionChange = { newX, newY ->
                     val w = currentWidgets
@@ -285,6 +296,8 @@ private fun DraggableWidget(
     containerSize: IntSize,
     isEditMode: Boolean,
     selected: Boolean,
+    obstacles: List<IntRect>,
+    onBounds: (IntRect?) -> Unit,
     onSelect: () -> Unit,
     onPositionChange: (Float, Float) -> Unit,
     onFontSizeChange: (Int) -> Unit,
@@ -351,17 +364,30 @@ private fun DraggableWidget(
         content()
     }
 
+    val currentOnBounds by rememberUpdatedState(onBounds)
+    LaunchedEffect(clampedX, clampedY, widgetSize) {
+        currentOnBounds(IntRect(IntOffset(clampedX.roundToInt(), clampedY.roundToInt()), widgetSize))
+    }
+    DisposableEffect(Unit) { onDispose { currentOnBounds(null) } }
+
     if (showControls) {
         var controlsSize by remember { mutableStateOf(IntSize.Zero) }
         val gap = with(controlsDensity) { 4.dp.roundToPx() }
-        val controlsOffset = editControlsOffset(
+        // The side chosen before a drag is kept during it, so the buttons do not jump around under the finger.
+        val sideHeld = remember { intArrayOf(NO_SIDE) }
+        val placement = editControlsPlacement(
             widgetX = clampedX.roundToInt(),
             widgetY = clampedY.roundToInt(),
             widget = widgetSize,
             controls = controlsSize,
             container = containerSize,
             gap = gap,
+            obstacles = obstacles,
+            keepSide = if (isDragging) sideHeld[0] else NO_SIDE,
         )
+        // Until the buttons are measured every side looks free, and that guess must not be the side a drag keeps.
+        if (controlsSize != IntSize.Zero) sideHeld[0] = placement.side
+        val controlsOffset = placement.offset
         Box(
             modifier = Modifier
                 .zIndex(2f)
@@ -400,8 +426,8 @@ private fun DraggableWidget(
 }
 
 /**
- * Where a selected widget's edit controls go: centred under the widget, above it when there is no room below,
- * and always inside the container, where they can be tapped.
+ * Where a selected widget's edit controls go: next to the widget (under, above, left, right, in that order),
+ * inside the container where they can be tapped, and off the other widgets when one of the sides allows it.
  */
 internal fun editControlsOffset(
     widgetX: Int,
@@ -410,17 +436,41 @@ internal fun editControlsOffset(
     controls: IntSize,
     container: IntSize,
     gap: Int,
-): IntOffset {
-    val x = (widgetX + (widget.width - controls.width) / 2)
-        .coerceIn(0, (container.width - controls.width).coerceAtLeast(0))
-    val below = widgetY + widget.height + gap
-    val above = widgetY - gap - controls.height
-    val y = when {
-        below + controls.height <= container.height -> below
-        above >= 0 -> above
-        else -> (container.height - controls.height).coerceAtLeast(0)
-    }
-    return IntOffset(x, y)
+    obstacles: List<IntRect> = emptyList(),
+): IntOffset = editControlsPlacement(widgetX, widgetY, widget, controls, container, gap, obstacles).offset
+
+internal const val NO_SIDE = -1
+
+/** [side] is the index of the side taken (under, above, left, right), or [NO_SIDE] when none had room. */
+internal data class EditControlsPlacement(val side: Int, val offset: IntOffset)
+
+/** As [editControlsOffset]; [keepSide] is taken again while it still has room, whatever it covers. */
+internal fun editControlsPlacement(
+    widgetX: Int,
+    widgetY: Int,
+    widget: IntSize,
+    controls: IntSize,
+    container: IntSize,
+    gap: Int,
+    obstacles: List<IntRect> = emptyList(),
+    keepSide: Int = NO_SIDE,
+): EditControlsPlacement {
+    val maxX = (container.width - controls.width).coerceAtLeast(0)
+    val maxY = (container.height - controls.height).coerceAtLeast(0)
+    val centredX = (widgetX + (widget.width - controls.width) / 2).coerceIn(0, maxX)
+    val centredY = (widgetY + (widget.height - controls.height) / 2).coerceIn(0, maxY)
+    val fitsContainer = controls.width <= container.width && controls.height <= container.height
+    val candidates = listOf(
+        IntOffset(centredX, widgetY + widget.height + gap),
+        IntOffset(centredX, widgetY - gap - controls.height),
+        IntOffset(widgetX - gap - controls.width, centredY),
+        IntOffset(widgetX + widget.width + gap, centredY),
+    ).mapIndexed { side, offset -> EditControlsPlacement(side, offset) }
+        .filter { fitsContainer && it.offset.x in 0..maxX && it.offset.y in 0..maxY }
+    return candidates.firstOrNull { it.side == keepSide }
+        ?: candidates.firstOrNull { c -> obstacles.none { it.overlaps(IntRect(c.offset, controls)) } }
+        ?: candidates.firstOrNull()
+        ?: EditControlsPlacement(NO_SIDE, IntOffset(centredX, maxY))
 }
 
 @Composable
