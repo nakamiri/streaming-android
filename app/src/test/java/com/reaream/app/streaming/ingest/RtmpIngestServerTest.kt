@@ -5,9 +5,11 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import java.net.ConnectException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.Collections
@@ -20,7 +22,10 @@ class RtmpIngestServerTest {
         val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val disconnectErrors: MutableList<String?> = Collections.synchronizedList(mutableListOf())
 
+        @Volatile var listeningPort = 0
+
         override fun onListening(port: Int) {
+            listeningPort = port
             events += "listening"
         }
 
@@ -40,6 +45,7 @@ class RtmpIngestServerTest {
 
     private lateinit var listener: RecordingPublishListener
     private lateinit var callbacks: RecordingCallbacks
+    /** 0 lets the system pick a free port; the server reports the one it bound. */
     private var port = 0
     private var server: RtmpIngestServer? = null
     private val clients = mutableListOf<Socket>()
@@ -48,7 +54,6 @@ class RtmpIngestServerTest {
     fun setUp() {
         listener = RecordingPublishListener()
         callbacks = RecordingCallbacks()
-        port = ServerSocket(0).use { it.localPort }
     }
 
     @After
@@ -61,14 +66,15 @@ class RtmpIngestServerTest {
         publishListener: RtmpPublishListener = listener,
         prePublishTimeoutMs: Int = 10_000,
     ): RtmpIngestServer =
-        RtmpIngestServer(port, publishListener, callbacks, {}, prePublishTimeoutMs) { ServerSocket() }.also {
+        RtmpIngestServer(port, publishListener, callbacks, {}, prePublishTimeoutMs) { LoopbackServerSocket() }.also {
             server = it
             it.start()
+            if (callbacks.listeningPort != 0) port = callbacks.listeningPort
         }
 
     private fun connect(): Socket = Socket().also {
-        it.connect(InetSocketAddress("127.0.0.1", port), 2000)
-        it.soTimeout = 2000
+        it.connect(InetSocketAddress("127.0.0.1", port), 10_000)
+        it.soTimeout = 10_000
         clients += it
     }
 
@@ -80,7 +86,7 @@ class RtmpIngestServerTest {
     }
 
     private fun waitUntil(description: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5000
+        val deadline = System.currentTimeMillis() + 20_000
         while (!condition()) {
             if (System.currentTimeMillis() > deadline) fail("Timed out waiting for $description")
             Thread.sleep(10)
@@ -191,7 +197,8 @@ class RtmpIngestServerTest {
     @Test
     fun `port in use is reported as a server error`() {
         ServerSocket().use { blocker ->
-            blocker.bind(InetSocketAddress(port))
+            blocker.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+            port = blocker.localPort
 
             startServer()
 
@@ -240,7 +247,10 @@ class RtmpIngestServerTest {
     fun `error thrown while handling a publisher ends that connection instead of the app`() {
         val escaped = Collections.synchronizedList(mutableListOf<Throwable>())
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { _, error -> escaped += error }
+        // Threads left running by other tests may die meanwhile: only this server's threads count.
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            if (thread.name.startsWith("RtmpIngest")) escaped += error else previousHandler?.uncaughtException(thread, error)
+        }
         try {
             startServer(
                 object : RtmpPublishListener {
@@ -380,15 +390,15 @@ class RtmpIngestServerTest {
     @Test
     fun `publisher accepted while the server is stopping is closed`() {
         val camera = Socket().also { clients += it }
-        val accepted = ServerSocket(0).use { helper ->
-            camera.connect(InetSocketAddress("127.0.0.1", helper.localPort), 2000)
+        val accepted = ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { helper ->
+            camera.connect(InetSocketAddress("127.0.0.1", helper.localPort), 10_000)
             helper.accept()
         }
-        camera.soTimeout = 2000
+        camera.soTimeout = 10_000
         val accepting = CountDownLatch(1)
         val closing = CountDownLatch(1)
         // accept() had already taken the connection when stop() closed the server socket.
-        val racing = object : ServerSocket() {
+        val racing = object : LoopbackServerSocket() {
             private var handedOut = false
 
             override fun accept(): Socket {
@@ -415,5 +425,16 @@ class RtmpIngestServerTest {
         val read = runCatching { camera.getInputStream().read() }
         assertFalse("connection is still open", read.exceptionOrNull() is SocketTimeoutException)
         assertEquals(listOf("listening"), callbacks.events.toList())
+    }
+}
+
+/**
+ * Binds to loopback instead of every address. On macOS a wildcard bind with SO_REUSEADDR succeeds on a port that
+ * another process (such as the Gradle daemon) listens on at 127.0.0.1, and the test's connections then reach it.
+ */
+private open class LoopbackServerSocket : ServerSocket() {
+    override fun bind(endpoint: SocketAddress?, backlog: Int) {
+        val port = (endpoint as? InetSocketAddress)?.port ?: 0
+        super.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), port), backlog)
     }
 }

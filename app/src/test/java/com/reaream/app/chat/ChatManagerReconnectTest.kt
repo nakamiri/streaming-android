@@ -1,5 +1,7 @@
 package com.reaream.app.chat
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import okhttp3.Request
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -7,10 +9,12 @@ import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ChatManagerReconnectTest {
 
     private class FakeSocket(private val request: Request, val listener: WebSocketListener) : WebSocket {
@@ -45,13 +49,19 @@ class ChatManagerReconnectTest {
     }
 
     private val sockets = CopyOnWriteArrayList<FakeSocket>()
+    private val dispatcher = StandardTestDispatcher()
     private val manager = ChatManager(
         reconnectDelayMs = 30,
         socketFactory = { request, listener -> FakeSocket(request, listener).also { sockets += it } },
         logError = { _, _ -> },
+        dispatcher = dispatcher,
     )
 
-    private fun waitPastReconnectDelay() = Thread.sleep(300)
+    @After
+    fun tearDown() = manager.release()
+
+    /** Runs every pending retry; virtual time passes the reconnect delay at once. */
+    private fun waitPastReconnectDelay() = dispatcher.scheduler.advanceUntilIdle()
 
     @Test
     fun `failed connection is retried`() {

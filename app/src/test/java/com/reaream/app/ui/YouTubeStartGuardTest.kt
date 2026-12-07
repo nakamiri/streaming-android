@@ -8,10 +8,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import org.robolectric.RuntimeEnvironment
 import com.reaream.app.data.BroadcastNotUsableException
-import androidx.lifecycle.viewModelScope
-import com.reaream.app.data.SettingsRepository
 import com.reaream.app.data.YouTubeApiClient
-import com.reaream.app.data.model.AppSettings
 import com.reaream.app.data.model.AuthType
 import com.reaream.app.data.model.StreamConfig
 import io.mockk.coEvery
@@ -22,15 +19,16 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
@@ -52,7 +50,10 @@ class YouTubeStartGuardTest {
         fun addThermalStatusListener(executor: Executor, listener: PowerManager.OnThermalStatusChangedListener) = Unit
     }
 
+    @get:Rule val tempDir = TemporaryFolder()
+
     private val app: Application = RuntimeEnvironment.getApplication()
+    private lateinit var settingsStore: TestSettingsStore
     private val setup = CompletableDeferred<Result<Pair<String, YouTubeApiClient.StreamIngestion>>>()
     private lateinit var viewModel: MainViewModel
 
@@ -75,17 +76,20 @@ class YouTubeStartGuardTest {
             anyConstructed<YouTubeApiClient>().setupAndGetIngestion(any(), any(), any(), any(), any(), any(), any(), any())
         } coAnswers { setup.await() }
 
-        // The settings store is one per JVM: start every test from the defaults.
-        runBlocking { SettingsRepository(app).update { AppSettings() } }
-        viewModel = MainViewModel(app)
+        settingsStore = TestSettingsStore(tempDir.root)
+        viewModel = MainViewModel(app, settingsStore.repository)
         viewModel.addStreamFromWizard(StreamConfig(name = "YT", authType = AuthType.YOUTUBE_OAUTH))
         await { viewModel.settings.value.let { it.streams.size == 2 && it.selectedStreamIndex == 1 } }
     }
 
     @After
     fun tearDown() {
-        unmockkAll()
-        if (::viewModel.isInitialized) viewModel.viewModelScope.cancel()
+        try {
+            if (::viewModel.isInitialized) clearViewModel(viewModel)
+        } finally {
+            if (::settingsStore.isInitialized) settingsStore.close()
+            unmockkAll()
+        }
     }
 
     @Test
@@ -151,9 +155,11 @@ class YouTubeStartGuardTest {
 
     /** Runs the main looper until [done]. */
     private fun await(done: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 10_000
+        val deadline = System.currentTimeMillis() + 20_000
         while (!done()) {
-            assertTrue("timed out", System.currentTimeMillis() < deadline)
+            if (System.currentTimeMillis() > deadline) {
+                fail("timed out; settings=${viewModel.settings.value} stream=${viewModel.streamState.value}")
+            }
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(10)
         }

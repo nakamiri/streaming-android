@@ -20,44 +20,63 @@ class SettingsNavigationTest {
     @get:Rule(order = 1)
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
+    // Screens appear after settings load and navigation finish, which the Compose idle check does not wait for.
+    private fun awaitText(text: String): SemanticsNodeInteraction {
+        composeTestRule.waitUntil(TIMEOUT_MS) {
+            composeTestRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+        return composeTestRule.onNodeWithText(text)
+    }
+
+    private fun awaitDescription(description: String): SemanticsNodeInteraction {
+        composeTestRule.waitUntil(TIMEOUT_MS) {
+            composeTestRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
+        }
+        return composeTestRule.onNodeWithContentDescription(description)
+    }
+
+    private fun openSettings() {
+        awaitDescription("Settings").performClick()
+        awaitText("Streams")
+    }
+
     @Test
     fun settingsButtonOpensSettingsScreen() {
-        composeTestRule.onNodeWithContentDescription("Settings").performClick()
-        composeTestRule.onNodeWithText("Settings").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Streams").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Camera").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Widgets").assertIsDisplayed()
+        openSettings()
+        awaitText("Settings").assertIsDisplayed()
+        awaitText("Streams").assertIsDisplayed()
+        awaitText("Camera").assertIsDisplayed()
+        awaitText("Widgets").assertIsDisplayed()
     }
 
     @Test
     fun widgetSettingsScreenOpens() {
-        composeTestRule.onNodeWithContentDescription("Settings").performClick()
-        composeTestRule.onNodeWithText("Widgets").performClick()
-        composeTestRule.onNodeWithText("時計を表示").assertIsDisplayed()
-        composeTestRule.onNodeWithText("位置情報を表示").assertIsDisplayed()
-        composeTestRule.onNodeWithText("速度を表示").assertIsDisplayed()
-        composeTestRule.onNodeWithText("地図を表示").assertIsDisplayed()
+        openSettings()
+        awaitText("Widgets").performClick()
+        awaitText("時計を表示").assertIsDisplayed()
+        awaitText("位置情報を表示").assertIsDisplayed()
+        awaitText("速度を表示").assertIsDisplayed()
+        awaitText("地図を表示").assertIsDisplayed()
     }
 
     @Test
     fun mapWidgetSettingsSectionExists() {
-        composeTestRule.onNodeWithContentDescription("Settings").performClick()
-        composeTestRule.onNodeWithText("Widgets").performClick()
-        // On a slow emulator the widget screen is not there yet when the click returns.
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText("地図").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeTestRule.onNodeWithText("地図").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("地図を表示").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("配信映像にミニマップを表示（位置情報の権限が必要）")
-            .performScrollTo().assertIsDisplayed()
+        openSettings()
+        awaitText("Widgets").performClick()
+        awaitText("地図").performScrollTo().assertIsDisplayed()
+        awaitText("地図を表示").performScrollTo().assertIsDisplayed()
+        awaitText("配信映像にミニマップを表示（位置情報の権限が必要）").performScrollTo().assertIsDisplayed()
     }
 
     @Test
     fun backFromSettingsReturnsToCameraScreen() {
-        composeTestRule.onNodeWithContentDescription("Settings").performClick()
-        composeTestRule.onNodeWithText("Settings").assertIsDisplayed()
-        composeTestRule.onNodeWithContentDescription("Back").performClick()
-        composeTestRule.onNodeWithContentDescription("Go Live").assertIsDisplayed()
+        openSettings()
+        awaitText("Settings").assertIsDisplayed()
+        awaitDescription("Back").performClick()
+        awaitDescription("Go Live").assertIsDisplayed()
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 30_000L
     }
 }

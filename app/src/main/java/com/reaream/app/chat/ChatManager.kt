@@ -26,9 +26,10 @@ class ChatManager(
     private val reconnectDelayMs: Long = 5000,
     socketFactory: ((Request, WebSocketListener) -> WebSocket)? = null,
     private val logError: (String, Throwable) -> Unit = { message, error -> Log.e(TAG, message, error) },
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope = CoroutineScope(dispatcher + SupervisorJob())
     private val openSocket: (Request, WebSocketListener) -> WebSocket = socketFactory ?: run {
         val client = OkHttpClient.Builder()
             .readTimeout(0, TimeUnit.MILLISECONDS)

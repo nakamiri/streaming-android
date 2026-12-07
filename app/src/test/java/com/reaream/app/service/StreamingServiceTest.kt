@@ -183,7 +183,7 @@ class StreamingServiceTest {
         val waitedOut = AtomicBoolean(false)
         service.settingsSource = {
             flow {
-                waitedOut.set(!release.await(2, TimeUnit.SECONDS))
+                waitedOut.set(!release.await(10, TimeUnit.SECONDS))
                 read.countDown()
                 emit(AppSettings())
             }.flowOn(Dispatchers.IO)
@@ -193,7 +193,7 @@ class StreamingServiceTest {
         val inForeground = shadowOf(service).lastForegroundNotification != null
         release.countDown()
 
-        assertTrue(read.await(5, TimeUnit.SECONDS))
+        assertTrue(read.await(20, TimeUnit.SECONDS))
         assertTrue(inForeground)
         assertFalse(waitedOut.get())
     }

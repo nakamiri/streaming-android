@@ -58,7 +58,7 @@ class QueuedDecoderTest {
             decoder.submit(sample(4, key = false))
             decoder.submit(sample(5, key = true))
             decoder.submit(sample(6, key = false))
-            val deadline = System.currentTimeMillis() + 5000
+            val deadline = System.currentTimeMillis() + 20_000
             while (6L !in fedPtsUs) {
                 if (System.currentTimeMillis() > deadline) fail("Timed out, fed $fedPtsUs")
                 Thread.sleep(10)
@@ -109,7 +109,7 @@ class QueuedDecoderTest {
     }
 
     private fun waitUntil(condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5000
+        val deadline = System.currentTimeMillis() + 20_000
         while (!condition()) {
             if (System.currentTimeMillis() > deadline) fail("Timed out, fed $fedPtsUs")
             Thread.sleep(10)
