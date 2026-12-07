@@ -19,6 +19,7 @@
 - PR タイトルは英語、PR 本文は日本語で書く
 - PR 本文の形式は直近の `#21` 以前の PR に合わせ、`## Summary` と `## Test plan` を使う
 - PR 本文や実行手順には `/Users/...` のようなローカル環境依存の絶対パスを書かない。リポジトリルート基準の相対パスか一般的なコマンドにする
+- 実機での確認で見た手元の環境の値（端末やテザリングの IP アドレス、カメラの Bluetooth アドレス、Wi-Fi のネットワーク名、adb の接続先）を、コード・テストデータ・コミットメッセージ・PR 本文に入れない。テストには `192.168.1.20` や `10.0.0.1` のような例示用の値を使う
 - PR 本文の `Test plan` には `asdf` やローカルの `JAVA_HOME` など、他の人に不要なローカル環境依存の前置きは書かず、`./gradlew ...` など共有可能なコマンドを優先する
 - `git worktree` や Claude Code / OpenCode などの別 worktree で作業する場合、元 repo の `local.properties` は自動で来ないことがある。YouTube OAuth を使うビルドや確認の前に、元 repo からその worktree へ `local.properties` をコピーしておく
 

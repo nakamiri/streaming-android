@@ -160,12 +160,12 @@ class IngestSupportTest {
     fun `a hotspot on another wlan comes before the Wi-Fi connection`() {
         val ranked = IngestAddresses.rankReceiveAddresses(
             listOf(
-                IngestAddresses.InterfaceAddress("wlan0", "192.168.11.115", isWifiClient = true),
-                IngestAddresses.InterfaceAddress("wlan2", "10.96.219.37"),
+                IngestAddresses.InterfaceAddress("wlan0", "192.168.1.20", isWifiClient = true),
+                IngestAddresses.InterfaceAddress("wlan2", "10.0.0.1"),
             ),
         )
 
-        assertEquals(listOf("10.96.219.37", "192.168.11.115"), ranked)
+        assertEquals(listOf("10.0.0.1", "192.168.1.20"), ranked)
     }
 
     @Test
