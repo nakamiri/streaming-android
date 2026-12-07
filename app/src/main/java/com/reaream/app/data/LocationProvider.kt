@@ -54,7 +54,16 @@ class LocationProvider(private val context: Context) {
         }
     }
 
-    private val locationListener = LocationListener { location ->
+    // Before API 30 the provider callbacks have no default body: a lambda crashes when location is switched on or off.
+    private val locationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) = onLocation(location)
+        override fun onProviderEnabled(provider: String) = Unit
+        override fun onProviderDisabled(provider: String) = Unit
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
+    }
+
+    private fun onLocation(location: Location) {
         _speedKmh.value = speedEstimator.update(location.toSpeedFix())
         scheduleSpeedReset()
 
@@ -62,7 +71,7 @@ class LocationProvider(private val context: Context) {
         val now = System.currentTimeMillis()
         val prev = lastLocation
         if (now - lastLocationTime < 1000L && prev != null && prev.distanceTo(location) < 1f) {
-            return@LocationListener
+            return
         }
 
         Log.d(TAG, "Location update: ${location.latitude}, ${location.longitude}")
@@ -101,11 +110,11 @@ class LocationProvider(private val context: Context) {
         var started = false
         for (provider in providers) {
             try {
-                if (!manager.isProviderEnabled(provider)) continue
+                // Registered even while switched off: updates start once the user turns location on.
                 manager.requestLocationUpdates(
                     provider, 3_000L, 2f, locationListener, Looper.getMainLooper(),
                 )
-                Log.i(TAG, "Location updates started ($provider)")
+                Log.i(TAG, "Location updates started ($provider, enabled=${manager.isProviderEnabled(provider)})")
                 started = true
 
                 manager.getLastKnownLocation(provider)?.let {
