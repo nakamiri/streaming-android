@@ -40,9 +40,13 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel internal constructor(
+    application: Application,
+    private val settingsRepo: SettingsRepository,
+) : AndroidViewModel(application) {
 
-    private val settingsRepo = SettingsRepository(application)
+    constructor(application: Application) : this(application, SettingsRepository(application))
+
     val streamingEngine = StreamingEngine()
     val chatManager = ChatManager()
     val locationProvider = LocationProvider(application)

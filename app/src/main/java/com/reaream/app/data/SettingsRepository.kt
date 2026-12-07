@@ -28,13 +28,15 @@ internal fun decodeSettingsOrNull(raw: String): AppSettings? =
 
 internal fun encodeSettings(settings: AppSettings): String = settingsJson.encodeToString(settings)
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository internal constructor(private val dataStore: DataStore<Preferences>) {
+
+    constructor(context: Context) : this(context.dataStore)
 
     private val settingsKey = stringPreferencesKey("app_settings")
     // The last stored settings that could not be read, kept so a write does not destroy them.
     private val unreadableBackupKey = stringPreferencesKey("app_settings_unreadable")
 
-    val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+    val settings: Flow<AppSettings> = dataStore.data.map { prefs ->
         prefs[settingsKey]?.let(::decodeOrLog) ?: AppSettings()
     }
 
@@ -44,7 +46,7 @@ class SettingsRepository(private val context: Context) {
     /** Returns the settings as written. */
     suspend fun update(transform: (AppSettings) -> AppSettings): AppSettings {
         var updated = AppSettings()
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val raw = prefs[settingsKey]
             val current = raw?.let(::decodeOrLog)
             if (raw != null && current == null) prefs[unreadableBackupKey] = raw

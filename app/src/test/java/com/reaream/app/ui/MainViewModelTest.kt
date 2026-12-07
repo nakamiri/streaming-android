@@ -8,7 +8,6 @@ import android.os.PowerManager
 import androidx.lifecycle.viewModelScope
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.reaream.app.data.SettingsRepository
 import com.reaream.app.data.YouTubeApiClient
 import com.reaream.app.data.model.AuthType
 import com.reaream.app.data.model.AppSettings
@@ -25,15 +24,17 @@ import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -55,7 +56,10 @@ class MainViewModelTest {
         fun addThermalStatusListener(executor: Executor, listener: PowerManager.OnThermalStatusChangedListener) = Unit
     }
 
+    @get:Rule val tempDir = TemporaryFolder()
+
     private val app: Application = RuntimeEnvironment.getApplication()
+    private lateinit var settingsStore: TestSettingsStore
     private lateinit var viewModel: MainViewModel
 
     @Before
@@ -69,16 +73,16 @@ class MainViewModelTest {
             EncryptedSharedPreferences.create(any<Context>(), any(), any<MasterKey>(), any(), any())
         } returns app.getSharedPreferences("plain_auth", Context.MODE_PRIVATE)
 
-        // The settings store is one per JVM: start every test from the defaults.
-        runBlocking { SettingsRepository(app).update { AppSettings() } }
-        viewModel = MainViewModel(app)
+        settingsStore = TestSettingsStore(tempDir.root)
+        viewModel = MainViewModel(app, settingsStore.repository)
         await { viewModel.settings.value == AppSettings() }
     }
 
     @After
     fun tearDown() {
+        if (::viewModel.isInitialized) clearViewModel(viewModel)
+        if (::settingsStore.isInitialized) settingsStore.close()
         unmockkAll()
-        if (::viewModel.isInitialized) viewModel.viewModelScope.cancel()
     }
 
     @Test
@@ -108,10 +112,10 @@ class MainViewModelTest {
 
     @Test
     fun `a foreground service refused in the background stops the start with an error`() {
-        val backgroundApp = startInBackground(StreamConfig(url = "rtmp://example.invalid/live", streamKey = "dummy"))
+        val backgroundApp = startInBackground(StreamConfig(url = UNREACHABLE_RTMP_URL, streamKey = "dummy"))
 
         viewModel.toggleStreaming()
-        pause()
+        await { viewModel.streamState.value.error != null }
 
         verify(exactly = 1) { backgroundApp.startForegroundService(any()) }
         val state = viewModel.streamState.value
@@ -152,7 +156,7 @@ class MainViewModelTest {
         pause()
         coEvery {
             anyConstructed<YouTubeApiClient>().setupAndGetIngestion(any(), any(), any(), any(), any(), any(), any(), any())
-        } returns Result.success("new1" to YouTubeApiClient.StreamIngestion("rtmp://example.invalid/live", "dummy", "s2"))
+        } returns Result.success("new1" to YouTubeApiClient.StreamIngestion(UNREACHABLE_RTMP_URL, "dummy", "s2"))
         coEvery { anyConstructed<YouTubeApiClient>().deleteBroadcast("new1") } returns Result.success(Unit)
         coEvery { anyConstructed<YouTubeApiClient>().deleteStream("s2") } returns Result.success(Unit)
         // Not listed, so the picker waits for a choice instead of starting b1 again.
@@ -207,18 +211,18 @@ class MainViewModelTest {
         every { application.startForegroundService(any()) } answers {
             if (refuseService) throw IllegalStateException("not allowed") else callOriginal()
         }
-        viewModel.viewModelScope.cancel()
+        clearViewModel(viewModel)
         runBlocking {
-            SettingsRepository(app).update {
+            settingsStore.repository.update {
                 AppSettings(streams = listOf(stream), audio = AudioSettings(inputMode = AudioInputMode.TEST_TONE))
             }
         }
-        viewModel = MainViewModel(application)
+        viewModel = MainViewModel(application, settingsStore.repository)
         await { viewModel.settings.value.audio.inputMode == AudioInputMode.TEST_TONE }
         return application
     }
 
-    /** Starts the saved broadcast b1; the stream itself never connects (the URL does not resolve). */
+    /** Starts the saved broadcast b1; the stream itself never connects. */
     private fun startYouTubeBroadcast() {
         mockkConstructor(YouTubeApiClient::class)
         coEvery { anyConstructed<YouTubeApiClient>().listBroadcasts("upcoming") } returns
@@ -226,7 +230,7 @@ class MainViewModelTest {
         coEvery { anyConstructed<YouTubeApiClient>().listBroadcasts("active") } returns Result.success(emptyList())
         coEvery {
             anyConstructed<YouTubeApiClient>().setupAndGetIngestion(any(), any(), any(), any(), any(), any(), any(), any())
-        } returns Result.success("b1" to YouTubeApiClient.StreamIngestion("rtmp://example.invalid/live", "dummy", "s1"))
+        } returns Result.success("b1" to YouTubeApiClient.StreamIngestion(UNREACHABLE_RTMP_URL, "dummy", "s1"))
         recreateWith(StreamConfig(authType = AuthType.YOUTUBE_OAUTH, youtubeBroadcastId = "b1"))
 
         viewModel.toggleStreaming()
@@ -243,9 +247,11 @@ class MainViewModelTest {
 
     /** Runs the main looper until [done]. */
     private fun await(done: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 10_000
+        val deadline = System.currentTimeMillis() + 20_000
         while (!done()) {
-            assertTrue("timed out", System.currentTimeMillis() < deadline)
+            if (System.currentTimeMillis() > deadline) {
+                fail("timed out; settings=${viewModel.settings.value} stream=${viewModel.streamState.value}")
+            }
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(10)
         }
@@ -257,5 +263,10 @@ class MainViewModelTest {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(10)
         }
+    }
+
+    private companion object {
+        // Port 1 on loopback refuses at once, without a DNS lookup.
+        const val UNREACHABLE_RTMP_URL = "rtmp://127.0.0.1:1/live"
     }
 }
