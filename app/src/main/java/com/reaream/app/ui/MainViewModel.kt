@@ -30,6 +30,7 @@ import com.reaream.app.data.model.DjiSettings
 import com.reaream.app.dji.DjiCameraController
 import com.reaream.app.dji.DjiChoices
 import com.reaream.app.dji.DjiImageStabilization
+import com.reaream.app.dji.DjiPermissions
 import com.reaream.app.dji.DjiStartRequest
 import com.reaream.app.dji.DjiState
 import com.reaream.app.dji.DjiVideoCodec
@@ -796,8 +797,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Log.w(TAG, "DJI start refused: source ${s.camera.videoSource}, camera chosen ${address != null}")
             return
         }
-        val dji = s.dji.copy(wifiSsid = wifiSsid)
-        if (wifiSsid != s.dji.wifiSsid) updateDjiSettings { it.copy(wifiSsid = wifiSsid) }
+        val dji = s.dji.copy(wifiSsid = wifiSsid, lastRtmpUrl = rtmpUrl)
+        if (dji != s.dji) updateDjiSettings { it.copy(wifiSsid = wifiSsid, lastRtmpUrl = rtmpUrl) }
         djiSecrets.setWifiPassword(wifiSsid, wifiPassword)
         djiStartedSsid = wifiSsid
         djiController.start(address, djiStartRequest(dji, wifiPassword, rtmpUrl))
@@ -815,6 +816,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopDjiCamera() = djiController.stop()
+
+    /**
+     * Has the DJI camera stream again with the saved settings, for when its stream dropped.
+     * Opens the DJI camera screen when something it needs is missing there.
+     */
+    fun restartDjiCamera() {
+        val dji = settings.value.dji
+        val urls = rtmpIngestStatus.value.urls
+        val url = dji.lastRtmpUrl?.takeIf { it in urls } ?: urls.firstOrNull()
+        val password = djiSecrets.wifiPassword(dji.wifiSsid)
+        if (url == null || dji.wifiSsid.isEmpty() || password.isEmpty() ||
+            !DjiPermissions.granted(getApplication())
+        ) {
+            navigate(Screen.DjiCamera)
+            return
+        }
+        startDjiCamera(url, dji.wifiSsid, password)
+    }
 
     fun updateWidgetSettings(widgets: WidgetSettings) {
         viewModelScope.launch {

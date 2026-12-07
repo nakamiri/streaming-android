@@ -229,6 +229,8 @@ data class DjiSettings(
     val imageStabilization: DjiImageStabilization = DjiImageStabilization.OFF,
     /** Networks the camera has streamed over, newest first: the phone's hotspot name cannot be read, only remembered. */
     val recentWifiSsids: List<String> = emptyList(),
+    /** The receive URL last sent to the camera, used again while the phone still has it. */
+    val lastRtmpUrl: String? = null,
 ) {
     fun withRecentWifiSsid(ssid: String): DjiSettings =
         copy(recentWifiSsids = (listOf(ssid) + recentWifiSsids.filter { it != ssid }).take(MAX_RECENT_SSIDS))

@@ -11,6 +11,7 @@ import com.reaream.app.data.model.StreamConfig
 import com.reaream.app.data.model.VideoSourceMode
 import com.reaream.app.ui.settings.*
 import com.reaream.app.ui.stream.CameraBinding
+import com.reaream.app.ui.stream.DjiPanel
 import com.reaream.app.ui.stream.StreamScreen
 import com.reaream.app.ui.stream.liveCaptureFps
 import com.reaream.app.ui.stream.streamForCamera
@@ -131,6 +132,13 @@ fun ReareamApp(
                 onConfirmStop = viewModel::confirmStop,
                 onDismissStopConfirm = viewModel::dismissStopConfirm,
                 rtmpIngestStatus = rtmpIngestStatus,
+                djiPanel = settings.dji.deviceAddress?.let {
+                    DjiPanel(
+                        cameraName = settings.dji.model.displayName,
+                        status = djiStatus,
+                        onStart = viewModel::restartDjiCamera,
+                    )
+                },
             )
 
             is Screen.Settings -> SettingsScreen(

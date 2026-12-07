@@ -111,6 +111,7 @@ fun StreamScreen(
     onConfirmStop: ((endBroadcast: Boolean) -> Unit)? = null,
     onDismissStopConfirm: (() -> Unit)? = null,
     rtmpIngestStatus: RtmpIngestStatus = RtmpIngestStatus(),
+    djiPanel: DjiPanel? = null,
 ) {
     val videoFromRtmp = settings.camera.videoSource == VideoSourceMode.RTMP_RECEIVE
     val rtmpIngestActive = videoFromRtmp || settings.audio.inputMode == AudioInputMode.RTMP_RECEIVE
@@ -281,6 +282,7 @@ fun StreamScreen(
                     status = rtmpIngestStatus,
                     videoFromRtmp = videoFromRtmp,
                     modifier = Modifier.matchParentSize(),
+                    dji = djiPanel,
                 )
             }
 

@@ -128,7 +128,9 @@ fun DjiCameraScreen(
     val latestCommit by rememberUpdatedState(commitSsid)
     DisposableEffect(Unit) { onDispose { latestCommit() } }
     var selectedUrl by rememberSaveable { mutableStateOf<String?>(null) }
-    val url = selectedUrl?.takeIf { it in receiveUrls } ?: receiveUrls.firstOrNull()
+    val url = selectedUrl?.takeIf { it in receiveUrls }
+        ?: dji.lastRtmpUrl?.takeIf { it in receiveUrls }
+        ?: receiveUrls.firstOrNull()
     val active = status.state != DjiState.IDLE
 
     val startBlocker = when {
@@ -273,7 +275,7 @@ private fun StatusSection(
             val busy = status.state != DjiState.IDLE && status.state != DjiState.STREAMING
             if (busy) CircularProgressIndicator(modifier = Modifier.padding(2.dp))
             Column {
-                Text(stateLabel(status.state), style = MaterialTheme.typography.titleMedium)
+                Text(djiStateLabel(status.state), style = MaterialTheme.typography.titleMedium)
                 status.batteryPercentage?.let { Text("カメラのバッテリー $it%") }
             }
         }
@@ -292,7 +294,7 @@ private fun StatusSection(
     }
 }
 
-private fun stateLabel(state: DjiState): String = when (state) {
+fun djiStateLabel(state: DjiState): String = when (state) {
     DjiState.IDLE -> "停止中"
     DjiState.DISCOVERING -> "カメラを探しています"
     DjiState.CONNECTING -> "カメラに接続しています"

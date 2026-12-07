@@ -155,7 +155,8 @@ class DjiCameraController(private val context: Context) {
 
     /** Asks the camera at [address] to stream; progress and failures show in [status]. */
     fun start(address: String, request: DjiStartRequest) {
-        if (session != null) return
+        // Over a stream the camera may have dropped, start again: the sequence begins by stopping it.
+        if (session != null && session?.state != DjiState.STREAMING) return
         close()
         bluetoothProblem()?.let {
             _status.value = DjiControlStatus(error = it)
