@@ -467,7 +467,7 @@ private fun StopConfirmDialog(
 }
 
 @Composable
-private fun BroadcastPickerDialog(
+internal fun BroadcastPickerDialog(
     isLoading: Boolean,
     broadcasts: List<com.reaream.app.data.YouTubeApiClient.BroadcastInfo>,
     notice: String?,
