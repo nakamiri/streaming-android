@@ -38,19 +38,69 @@ class MalformedRtmpInputTest {
     }
 
     @Test
-    fun `many large unfinished messages on different chunk streams are rejected`() {
+    fun `declared message length is not allocated before its bytes arrive`() {
         val out = ByteArrayOutputStream()
-        val size = RtmpChunkReader.MAX_MESSAGE_SIZE
+        // Eight 8 MiB headers would be 64 MiB if allocated up front; only 1 KiB of data follows.
         for (chunkStreamId in 3..10) {
-            out.write(fmt0Header(chunkStreamId, size))
+            out.write(fmt0Header(chunkStreamId, RtmpChunkReader.MAX_MESSAGE_SIZE))
             out.write(ByteArray(RtmpChunkReader.DEFAULT_CHUNK_SIZE))
         }
-        val reader = RtmpChunkReader(ByteArrayInputStream(out.toByteArray()))
+        out.write(fmt0Header(11, 1) + byteArrayOf(0x42))
+        val reader = RtmpChunkReader(ByteArrayInputStream(out.toByteArray()), maxPendingBytes = 2048)
+
+        assertEquals(0x42, reader.readMessage().payload.single().toInt())
+    }
+
+    @Test
+    fun `unfinished data past the limit is rejected`() {
+        val out = ByteArrayOutputStream()
+        for (chunkStreamId in 3..10) {
+            out.write(fmt0Header(chunkStreamId, 10_000))
+            out.write(ByteArray(RtmpChunkReader.DEFAULT_CHUNK_SIZE))
+        }
+        val reader = RtmpChunkReader(ByteArrayInputStream(out.toByteArray()), maxPendingBytes = 1000)
 
         val error = runCatching { reader.readMessage() }.exceptionOrNull()
 
         assertTrue(error is IOException)
         assertTrue(error!!.message!!.contains("unfinished"))
+    }
+
+    @Test
+    fun `one large chunk is read without allocating its declared length at once`() {
+        val size = 1_000_000
+        val out = ByteArrayOutputStream()
+        RtmpChunkWriter(out).apply { chunkSize = size }.write(6, RtmpMessageType.VIDEO, 1, 0, ByteArray(size) { 7 })
+        // Data stops after 100 KB: memory held must stay near what arrived, under a limit far below 1 MB.
+        val truncated = out.toByteArray().copyOf(100_000)
+        val reader = RtmpChunkReader(ByteArrayInputStream(truncated), maxPendingBytes = 300_000)
+        reader.chunkSize = size
+
+        assertTrue(runCatching { reader.readMessage() }.exceptionOrNull() is java.io.EOFException)
+    }
+
+    @Test
+    fun `large message before publish ends the session`() {
+        val client = RtmpPublisherScript()
+        client.command(3, 0, "connect", 1.0, mapOf("app" to "live"))
+        client.media(RtmpMessageType.VIDEO, 0, ByteArray(RtmpChunkReader.PRE_PUBLISH_MAX_PENDING_BYTES.toInt() + 1))
+
+        val error = runSession(client.bytes())
+
+        assertTrue(error is IOException)
+        assertTrue(error!!.message!!.contains("unfinished"))
+    }
+
+    @Test
+    fun `publisher may send messages larger than the pre-publish limit`() {
+        val client = RtmpPublisherScript().connectAndPublish()
+        val frame = avcKeyFrame() + ByteArray(RtmpChunkReader.PRE_PUBLISH_MAX_PENDING_BYTES.toInt())
+        client.media(RtmpMessageType.VIDEO, 0, avcSequenceHeader())
+        client.media(RtmpMessageType.VIDEO, 33, frame)
+        val listener = RecordingPublishListener()
+
+        assertNull(runSession(client.bytes(), listener))
+        assertEquals(2, listener.videoPackets.size)
     }
 
     @Test
@@ -67,19 +117,20 @@ class MalformedRtmpInputTest {
         repeat(6) { assertEquals(size, reader.readMessage().payload.size) }
     }
 
-    /** Three unfinished 8 MiB messages, a small one, then a fourth 8 MiB message and another small one. */
+    /** Three unfinished messages, a small one, then a fourth unfinished message and another small one. */
     private fun nearLimitStream(): RtmpChunkReader {
-        val size = RtmpChunkReader.MAX_MESSAGE_SIZE
+        val chunk = RtmpChunkReader.DEFAULT_CHUNK_SIZE
         val out = ByteArrayOutputStream()
         for (chunkStreamId in 3..5) {
-            out.write(fmt0Header(chunkStreamId, size))
-            out.write(ByteArray(RtmpChunkReader.DEFAULT_CHUNK_SIZE))
+            out.write(fmt0Header(chunkStreamId, 10_000))
+            out.write(ByteArray(chunk))
         }
         out.write(fmt0Header(9, 1) + byteArrayOf(0x42))
-        out.write(fmt0Header(6, size))
-        out.write(ByteArray(RtmpChunkReader.DEFAULT_CHUNK_SIZE))
+        out.write(fmt0Header(6, 10_000))
+        out.write(ByteArray(chunk))
         out.write(fmt0Header(10, 1) + byteArrayOf(0x43))
-        return RtmpChunkReader(ByteArrayInputStream(out.toByteArray()))
+        // Room for three unfinished chunks and the small messages, not for a fourth chunk.
+        return RtmpChunkReader(ByteArrayInputStream(out.toByteArray()), maxPendingBytes = 4L * chunk - 1)
     }
 
     @Test
