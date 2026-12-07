@@ -14,6 +14,7 @@ interface RtmpIngestServerHandle {
 
 /**
  * Listens for RTMP publishers on [port] and forwards the events of one [RtmpServerSession] at a time.
+ * Port 0 takes a free port; [Callbacks.onListening] reports the one actually bound.
  *
  * A connection replaces the current publisher when it reaches `publish`, so a source that reconnects after a
  * Wi-Fi drop takes over at once. Until then it is silent, limited in number and closed when it stays idle.
@@ -71,7 +72,7 @@ class RtmpIngestServer internal constructor(
             return
         }
         serverSocket = socket
-        callbacks.onListening(port)
+        callbacks.onListening(socket.localPort)
         acceptThread = Thread({ acceptLoop(socket) }, "RtmpIngestAccept").also { it.start() }
     }
 

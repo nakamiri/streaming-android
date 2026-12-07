@@ -56,9 +56,11 @@ class SyntheticCamera(
             val startNs = System.nanoTime()
             for ((isVideo, sample) in samples) {
                 val dueNs = startNs + sample.ptsUs * 1000L
+                // Also when running behind schedule, so the caller still gets to look.
+                whileSending()
                 while (System.nanoTime() < dueNs) {
-                    whileSending()
                     Thread.sleep(2)
+                    whileSending()
                 }
                 val sent = if (isVideo) {
                     connection.sendVideo(sample.data, sample.ptsUs, sample.flags)
