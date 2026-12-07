@@ -4,6 +4,7 @@ package com.reaream.app.dji
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -16,7 +17,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
@@ -88,6 +92,25 @@ class DjiCameraController(private val context: Context) {
     private val stopDiscoveryRunnable = Runnable { stopDiscovery() }
     private val pumpRunnable = Runnable { pump() }
     private val opDoneRunnable = Runnable { opDone() }
+
+    // Turning Bluetooth off ends the connection without a disconnect callback.
+    private val bluetoothStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            if (state != BluetoothAdapter.STATE_TURNING_OFF && state != BluetoothAdapter.STATE_OFF) return
+            _discovering.value = false
+            if (session != null) onDisconnected(status = -1)
+        }
+    }
+
+    init {
+        ContextCompat.registerReceiver(
+            context,
+            bluetoothStateReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
 
     // ---- Picking a camera ----
 
@@ -179,6 +202,11 @@ class DjiCameraController(private val context: Context) {
 
     private fun recordScan() {
         scanStarts.addLast(android.os.SystemClock.elapsedRealtime())
+    }
+
+    /** Stops watching Bluetooth; for when the owner goes away. */
+    fun release() {
+        runCatching { context.unregisterReceiver(bluetoothStateReceiver) }
     }
 
     /** Asks the camera to stop streaming, then lets it go. */

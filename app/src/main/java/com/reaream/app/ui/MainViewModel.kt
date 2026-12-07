@@ -844,6 +844,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         stopStreamingResources()
         rtmpIngest.stop()
         djiController.stop()
+        djiController.release()
         streamingEngine.release()
         audioCapture.release()
         chatManager.release()
