@@ -89,10 +89,8 @@ class StreamingEngine {
     private var pendingAudioPresentationTimeUs: Long = 0L
     private val totalBytesSent = AtomicLong(0L)
 
-    private var poorQualityStreak: Int = 0
-    private var goodQualityStreak: Int = 0
     private var configuredBitrateKbps: Int = 0
-    private var currentAdaptiveBitrateKbps: Int = 0
+    private val adaptiveBitrate = AdaptiveBitrateController()
     private var manualThermalMitigation: Boolean = false
     private val thermalPolicy = ThermalPolicy(THERMAL_RELEASE_HOLD_NS)
     private var secondsSinceThermalKeyFrame = 0
@@ -153,11 +151,9 @@ class StreamingEngine {
         sessionAudioChannels = audioChannelCount
         pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES * sessionAudioChannels)
         configuredBitrateKbps = config.videoBitrate
-        currentAdaptiveBitrateKbps = 0
+        adaptiveBitrate.reset()
         manualThermalMitigation = false
         thermalPolicy.reset()
-        poorQualityStreak = 0
-        goodQualityStreak = 0
         totalBytesSent.set(0L)
         audioClock.reset()
         videoClock.reset()
@@ -267,7 +263,7 @@ class StreamingEngine {
         )
         applyRequestedVideoBitrate(computeRequestedVideoBitrateKbps())
         _state.update { it.copy(
-            adaptiveBitrateKbps = currentAdaptiveBitrateKbps,
+            adaptiveBitrateKbps = adaptiveBitrate.loweredKbps,
             thermalMitigationEnabled = enabled,
             thermalMitigationAutomatic = level != ThermalLevel.NORMAL,
             captureFpsLimit = thermalCaptureFpsLimit(level, externalVideoSource, currentConfig?.fps ?: 0),
@@ -313,9 +309,7 @@ class StreamingEngine {
 
         configuredBitrateKbps = config.videoBitrate
         if (!config.adaptiveBitrate) {
-            currentAdaptiveBitrateKbps = 0
-            poorQualityStreak = 0
-            goodQualityStreak = 0
+            adaptiveBitrate.reset()
         }
         applyRequestedVideoBitrate(computeRequestedVideoBitrateKbps())
 
@@ -721,10 +715,8 @@ class StreamingEngine {
         audioClock.reset()
         videoClock.reset()
         latestVideoCodecConfig = null
-        poorQualityStreak = 0
-        goodQualityStreak = 0
         configuredBitrateKbps = 0
-        currentAdaptiveBitrateKbps = 0
+        adaptiveBitrate.reset()
         manualThermalMitigation = false
         thermalPolicy.reset()
         videoFramesSentThisSecond.set(0)
@@ -775,17 +767,11 @@ class StreamingEngine {
                 }
                 updateThermalLevel()
 
-                val ratio = if (configuredBitrateKbps > 0) {
-                    bitrateKbps.toFloat() / configuredBitrateKbps
-                } else {
-                    1f
-                }
-                val quality = when {
-                    currentConnection == null || !currentConnection.isConnected -> ConnectionQuality.POOR
-                    bitrateKbps <= 0 || ratio < 0.4f -> ConnectionQuality.POOR
-                    ratio < 0.75f -> ConnectionQuality.FAIR
-                    else -> ConnectionQuality.GOOD
-                }
+                val quality = judgeConnectionQuality(
+                    connected = currentConnection != null && currentConnection.isConnected,
+                    sentKbps = bitrateKbps,
+                    requestedKbps = computeRequestedVideoBitrateKbps(),
+                )
 
                 _state.update { it.copy(
                     bitrateKbps = bitrateKbps,
@@ -797,60 +783,11 @@ class StreamingEngine {
                 ) }
 
                 val config = currentConfig
-                if (config != null && config.adaptiveBitrate && configuredBitrateKbps > 0 && videoEncoder != null) {
-                    when (quality) {
-                        ConnectionQuality.POOR -> {
-                            poorQualityStreak++
-                            goodQualityStreak = 0
-                        }
-                        ConnectionQuality.GOOD -> {
-                            goodQualityStreak++
-                            poorQualityStreak = 0
-                        }
-                        else -> {
-                            poorQualityStreak = 0
-                            goodQualityStreak = 0
-                        }
-                    }
-
-                    val floor = (configuredBitrateKbps * 0.4f).toInt()
-                    if (poorQualityStreak >= 3) {
-                        poorQualityStreak = 0
-                        val current = if (currentAdaptiveBitrateKbps > 0) {
-                            currentAdaptiveBitrateKbps
-                        } else {
-                            configuredBitrateKbps
-                        }
-                        val reduced = maxOf((current * 0.75f).toInt(), floor)
-                        if (reduced < current) {
-                            currentAdaptiveBitrateKbps = reduced
-                            applyRequestedVideoBitrate(computeRequestedVideoBitrateKbps())
-                            _state.update { it.copy(adaptiveBitrateKbps = reduced) }
-                        }
-                    }
-
-                    if (goodQualityStreak >= 10 && currentAdaptiveBitrateKbps > 0) {
-                        goodQualityStreak = 0
-                        val restored = minOf(
-                            configuredBitrateKbps,
-                            (currentAdaptiveBitrateKbps * 1.5f).toInt(),
-                        )
-                        currentAdaptiveBitrateKbps = if (restored >= configuredBitrateKbps) 0 else restored
-                        val target = if (currentAdaptiveBitrateKbps == 0) {
-                            configuredBitrateKbps
-                        } else {
-                            restored
-                        }
-                        applyRequestedVideoBitrate(
-                            resolveRequestedVideoBitrateKbps(
-                                configuredBitrateKbps = target,
-                                thermalMitigationEnabled = thermalMitigationEnabled,
-                            )
-                        )
-                        _state.update { it.copy(
-                            adaptiveBitrateKbps = currentAdaptiveBitrateKbps,
-                        ) }
-                    }
+                if (config != null && config.adaptiveBitrate && configuredBitrateKbps > 0 && videoEncoder != null &&
+                    adaptiveBitrate.onSecond(quality, configuredBitrateKbps)
+                ) {
+                    applyRequestedVideoBitrate(computeRequestedVideoBitrateKbps())
+                    _state.update { it.copy(adaptiveBitrateKbps = adaptiveBitrate.loweredKbps) }
                 }
             }
         }
@@ -859,7 +796,7 @@ class StreamingEngine {
     private fun computeRequestedVideoBitrateKbps(): Int {
         return resolveRequestedVideoBitrateKbps(
             configuredBitrateKbps = configuredBitrateKbps,
-            adaptiveBitrateKbps = currentAdaptiveBitrateKbps,
+            adaptiveBitrateKbps = adaptiveBitrate.loweredKbps,
             thermalMitigationEnabled = thermalMitigationEnabled,
         )
     }
@@ -881,8 +818,7 @@ class StreamingEngine {
         if (!_state.value.isStreaming) return
 
         reconnectJob = scope.launch {
-            poorQualityStreak = 0
-            goodQualityStreak = 0
+            adaptiveBitrate.resetStreaks()
             var lastError = "接続が切断されました"
             val maxAttempts = currentConfig?.autoReconnectAttempts
                 ?.clampAutoReconnectAttempts()
@@ -1086,6 +1022,78 @@ internal const val THERMAL_CAPTURE_FPS = 30
 /** Capture frame rate to hold the camera to at [level], or 0 for no limit. */
 internal fun thermalCaptureFpsLimit(level: ThermalLevel, externalSource: Boolean, configuredFps: Int): Int =
     if (level == ThermalLevel.LOW_FPS && !externalSource && configuredFps > THERMAL_CAPTURE_FPS) THERMAL_CAPTURE_FPS else 0
+
+/** [requestedKbps] is the encoder's current target, so a stream already lowered can still be judged GOOD. */
+internal fun judgeConnectionQuality(
+    connected: Boolean,
+    sentKbps: Int,
+    requestedKbps: Int,
+): StreamingEngine.ConnectionQuality {
+    val ratio = if (requestedKbps > 0) sentKbps.toFloat() / requestedKbps else 1f
+    return when {
+        !connected -> StreamingEngine.ConnectionQuality.POOR
+        sentKbps <= 0 || ratio < 0.4f -> StreamingEngine.ConnectionQuality.POOR
+        ratio < 0.75f -> StreamingEngine.ConnectionQuality.FAIR
+        else -> StreamingEngine.ConnectionQuality.GOOD
+    }
+}
+
+/** Lowers the video bitrate after 3 POOR seconds in a row and raises it again after 10 GOOD ones. */
+internal class AdaptiveBitrateController {
+    /** The lowered bitrate in kbps; 0 while the configured bitrate applies. */
+    var loweredKbps: Int = 0
+        private set
+    private var poorStreak = 0
+    private var goodStreak = 0
+
+    fun reset() {
+        loweredKbps = 0
+        resetStreaks()
+    }
+
+    fun resetStreaks() {
+        poorStreak = 0
+        goodStreak = 0
+    }
+
+    /** Feeds one second's quality; returns true when [loweredKbps] changed. */
+    fun onSecond(quality: StreamingEngine.ConnectionQuality, configuredKbps: Int): Boolean {
+        when (quality) {
+            StreamingEngine.ConnectionQuality.POOR -> {
+                poorStreak++
+                goodStreak = 0
+            }
+            StreamingEngine.ConnectionQuality.GOOD -> {
+                goodStreak++
+                poorStreak = 0
+            }
+            else -> resetStreaks()
+        }
+
+        if (poorStreak >= POOR_SECONDS_TO_LOWER) {
+            poorStreak = 0
+            val current = if (loweredKbps > 0) loweredKbps else configuredKbps
+            val reduced = maxOf((current * 0.75f).toInt(), (configuredKbps * 0.4f).toInt())
+            if (reduced < current) {
+                loweredKbps = reduced
+                return true
+            }
+        }
+
+        if (goodStreak >= GOOD_SECONDS_TO_RAISE && loweredKbps > 0) {
+            goodStreak = 0
+            val raised = minOf(configuredKbps, (loweredKbps * 1.5f).toInt())
+            loweredKbps = if (raised >= configuredKbps) 0 else raised
+            return true
+        }
+        return false
+    }
+
+    private companion object {
+        const val POOR_SECONDS_TO_LOWER = 3
+        const val GOOD_SECONDS_TO_RAISE = 10
+    }
+}
 
 internal fun resolveRequestedVideoBitrateKbps(
     configuredBitrateKbps: Int,
