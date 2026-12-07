@@ -104,7 +104,10 @@ class BroadcastNotUsableException(message: String) : Exception(message)
 fun withoutSavedBroadcast(streams: List<StreamConfig>, broadcastId: String): List<StreamConfig> =
     streams.map { if (broadcastId.isNotBlank() && it.youtubeBroadcastId == broadcastId) it.copy(youtubeBroadcastId = "") else it }
 
-class YouTubeApiClient(private val authManager: YouTubeAuthManager) : BroadcastsApi {
+class YouTubeApiClient(
+    private val authManager: YouTubeAuthManager,
+    private val httpClient: OkHttpClient = OkHttpClient(),
+) : BroadcastsApi {
 
     companion object {
         private const val TAG = "YouTubeApi"
@@ -112,7 +115,6 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) : Broadcasts
         private const val MAX_LIST_PAGES = 10
     }
 
-    private val httpClient = OkHttpClient()
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -411,11 +413,15 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) : Broadcasts
             return Result.failure(it)
         }
 
+        // The start failed, so nothing will use what was created for it.
         val stream = createStream(title, resolution, fps).getOrElse {
+            deleteBroadcast(broadcastId).onFailure { e -> Log.w(TAG, "Unused broadcast left: ${e.message}") }
             return Result.failure(it)
         }
 
         bindBroadcast(broadcastId, stream.streamId).getOrElse {
+            deleteStream(stream.streamId).onFailure { e -> Log.w(TAG, "Unused stream left: ${e.message}") }
+            deleteBroadcast(broadcastId).onFailure { e -> Log.w(TAG, "Unused broadcast left: ${e.message}") }
             return Result.failure(it)
         }
 
