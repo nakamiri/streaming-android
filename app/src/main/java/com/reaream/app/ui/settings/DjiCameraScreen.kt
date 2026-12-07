@@ -63,6 +63,7 @@ import com.reaream.app.dji.DjiPermissions
 import com.reaream.app.dji.DjiResolution
 import com.reaream.app.dji.DjiState
 import com.reaream.app.dji.DjiVideoCodec
+import com.reaream.app.dji.watchJoinedWifiSsid
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,12 +74,12 @@ fun DjiCameraScreen(
     discovering: Boolean,
     receivesRtmp: Boolean,
     receiveUrls: List<String>,
-    initialWifiPassword: () -> String,
-    onUpdate: (DjiSettings) -> Unit,
-    onWifiPasswordChange: (String) -> Unit,
+    wifiPasswordFor: (ssid: String) -> String,
+    onUpdate: ((DjiSettings) -> DjiSettings) -> Unit,
+    onWifiPasswordChange: (ssid: String, password: String) -> Unit,
     onStartDiscovery: () -> String?,
     onStopDiscovery: () -> Unit,
-    onStart: (rtmpUrl: String) -> Unit,
+    onStart: (rtmpUrl: String, wifiSsid: String, wifiPassword: String) -> Unit,
     onStop: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -106,7 +107,21 @@ fun DjiCameraScreen(
     }
     DisposableEffect(Unit) { onDispose { onStopDiscovery() } }
 
-    var wifiPassword by rememberSaveable { mutableStateOf(initialWifiPassword()) }
+    var ssid by rememberSaveable { mutableStateOf(dji.wifiSsid) }
+    var wifiPassword by remember { mutableStateOf(wifiPasswordFor(dji.wifiSsid)) }
+    var joinedSsid by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(context) {
+        val stop = watchJoinedWifiSsid(context) { joinedSsid = it }
+        onDispose { stop() }
+    }
+    val latestDji by rememberUpdatedState(dji)
+    val commitSsid = {
+        // Read from the state itself: a chip sets it and commits before the next composition.
+        val typed = ssid
+        if (typed != latestDji.wifiSsid) onUpdate { it.copy(wifiSsid = typed) }
+    }
+    val latestCommit by rememberUpdatedState(commitSsid)
+    DisposableEffect(Unit) { onDispose { latestCommit() } }
     var selectedUrl by rememberSaveable { mutableStateOf<String?>(null) }
     val url = selectedUrl?.takeIf { it in receiveUrls } ?: receiveUrls.firstOrNull()
     val active = status.state != DjiState.IDLE
@@ -114,7 +129,7 @@ fun DjiCameraScreen(
     val startBlocker = when {
         !receivesRtmp -> "Settings > Camera の Video Source を RTMP Receive にしてください。"
         dji.deviceAddress == null -> "下の「カメラを探す」から操作するカメラを選んでください。"
-        dji.wifiSsid.isEmpty() || wifiPassword.isEmpty() -> "カメラがつなぐ Wi-Fi のネットワーク名とパスワードを入れてください。"
+        ssid.isEmpty() || wifiPassword.isEmpty() -> "カメラがつなぐ Wi-Fi のネットワーク名とパスワードを入れてください。"
         url == null -> "受信 URL がありません。テザリングをオンにするか、Wi-Fi につないでください。"
         else -> null
     }
@@ -147,7 +162,7 @@ fun DjiCameraScreen(
             StatusSection(
                 status = status,
                 startBlocker = startBlocker,
-                onStart = { url?.let { u -> withPermission { onStart(u) } } },
+                onStart = { url?.let { u -> withPermission { onStart(u, ssid, wifiPassword) } } },
                 onStop = onStop,
             )
             permissionMessage?.let {
@@ -198,18 +213,28 @@ fun DjiCameraScreen(
                 onStopFinding = onStopDiscovery,
                 onPick = { camera ->
                     onStopDiscovery()
-                    onUpdate(dji.copy(deviceAddress = camera.address, deviceName = camera.name, model = camera.model))
+                    onUpdate { d ->
+                        d.copy(deviceAddress = camera.address, deviceName = camera.name, model = camera.model)
+                    }
                 },
             )
             HorizontalDivider()
 
             WifiSection(
-                dji = dji,
+                ssid = ssid,
                 wifiPassword = wifiPassword,
-                onUpdate = onUpdate,
+                candidates = (listOfNotNull(joinedSsid) + dji.recentWifiSsids).distinct(),
+                joinedSsid = joinedSsid,
+                onSsidChange = { ssid = it },
+                onSsidDone = commitSsid,
+                onPickSsid = {
+                    ssid = it
+                    wifiPassword = wifiPasswordFor(it)
+                    commitSsid()
+                },
                 onWifiPasswordChange = {
                     wifiPassword = it
-                    onWifiPasswordChange(it)
+                    onWifiPasswordChange(ssid, it)
                 },
             )
             HorizontalDivider()
@@ -320,22 +345,19 @@ private fun CameraSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WifiSection(
-    dji: DjiSettings,
+    ssid: String,
     wifiPassword: String,
-    onUpdate: (DjiSettings) -> Unit,
+    candidates: List<String>,
+    joinedSsid: String?,
+    onSsidChange: (String) -> Unit,
+    onSsidDone: () -> Unit,
+    onPickSsid: (String) -> Unit,
     onWifiPasswordChange: (String) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
-    var ssid by remember(dji.wifiSsid) { mutableStateOf(dji.wifiSsid) }
-    val latestDji by rememberUpdatedState(dji)
-    val latestSsid by rememberUpdatedState(ssid)
-    val commitSsid = {
-        if (latestSsid != latestDji.wifiSsid) onUpdate(latestDji.copy(wifiSsid = latestSsid))
-    }
-    val latestCommit by rememberUpdatedState(commitSsid)
-    DisposableEffect(Unit) { onDispose { latestCommit() } }
     var ssidFocused by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
 
@@ -344,17 +366,31 @@ private fun WifiSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        Text("この端末のテザリングで受けるなら、テザリングのネットワーク名とパスワードを入れます。")
+        Text(
+            "この端末のテザリングで受けるなら、テザリングのネットワーク名とパスワードを入れます。" +
+                "テザリングの名前はアプリから読めないので、一度配信できた名前を次から候補に出します。",
+        )
+        if (candidates.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                candidates.forEach { candidate ->
+                    FilterChip(
+                        selected = candidate == ssid,
+                        onClick = { onPickSsid(candidate) },
+                        label = { Text(if (candidate == joinedSsid) "$candidate（接続中）" else candidate) },
+                    )
+                }
+            }
+        }
         OutlinedTextField(
             value = ssid,
-            onValueChange = { ssid = it },
+            onValueChange = onSsidChange,
             label = { Text("ネットワーク名（SSID）") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             modifier = Modifier
                 .fillMaxWidth()
                 .onFocusChanged { state ->
-                    if (ssidFocused && !state.isFocused) commitSsid()
+                    if (ssidFocused && !state.isFocused) onSsidDone()
                     ssidFocused = state.isFocused
                 },
         )
@@ -382,29 +418,29 @@ private fun WifiSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VideoSection(dji: DjiSettings, onUpdate: (DjiSettings) -> Unit) {
+private fun VideoSection(dji: DjiSettings, onUpdate: ((DjiSettings) -> DjiSettings) -> Unit) {
     SectionTitle("カメラの映像")
     Text(
         "変更は次にカメラの配信を開始したときに使われます。",
         modifier = Modifier.padding(horizontal = 16.dp),
     )
     ChoiceRow("解像度", DjiResolution.entries, dji.resolution, { it.displayName }) {
-        onUpdate(dji.copy(resolution = it))
+        onUpdate { d -> d.copy(resolution = it) }
     }
     ChoiceRow("ビットレート", DjiChoices.bitratesKbps, dji.bitrateKbps, { "${it / 1000} Mbps" }) {
-        onUpdate(dji.copy(bitrateKbps = it))
+        onUpdate { d -> d.copy(bitrateKbps = it) }
     }
     if (dji.model.hasFps) {
-        ChoiceRow("フレームレート", DjiChoices.fpsValues, dji.fps, { "$it fps" }) { onUpdate(dji.copy(fps = it)) }
+        ChoiceRow("フレームレート", DjiChoices.fpsValues, dji.fps, { "$it fps" }) { onUpdate { d -> d.copy(fps = it) } }
     }
     if (dji.model.hasVideoCodec) {
         ChoiceRow("コーデック", DjiVideoCodec.entries, dji.videoCodec, { it.displayName }) {
-            onUpdate(dji.copy(videoCodec = it))
+            onUpdate { d -> d.copy(videoCodec = it) }
         }
     }
     if (dji.model.hasImageStabilization) {
         ChoiceRow("手ブレ補正", DjiImageStabilization.entries, dji.imageStabilization, { it.displayName }) {
-            onUpdate(dji.copy(imageStabilization = it))
+            onUpdate { d -> d.copy(imageStabilization = it) }
         }
     }
 }

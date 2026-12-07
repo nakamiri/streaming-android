@@ -31,6 +31,7 @@ import com.reaream.app.dji.DjiCameraController
 import com.reaream.app.dji.DjiChoices
 import com.reaream.app.dji.DjiImageStabilization
 import com.reaream.app.dji.DjiStartRequest
+import com.reaream.app.dji.DjiState
 import com.reaream.app.dji.DjiVideoCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -74,6 +75,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Tells a DJI camera over Bluetooth to stream to the receive server. */
     val djiController = DjiCameraController(application)
     private val djiSecrets by lazy { DjiSecrets(application) }
+    private var djiStartedSsid: String? = null
 
     val youtubeAuthManager = YouTubeAuthManager(application)
     val youtubeApiClient = YouTubeApiClient(youtubeAuthManager)
@@ -139,6 +141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var thermalStatusListener: PowerManager.OnThermalStatusChangedListener? = null
 
     init {
+        rememberDjiSsidOnceStreaming()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val powerManager = application.getSystemService(PowerManager::class.java)
             val listener = PowerManager.OnThermalStatusChangedListener { streamingEngine.deviceThermalStatus = it }
@@ -770,27 +773,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateDjiSettings(dji: DjiSettings) {
+    fun updateDjiSettings(transform: (DjiSettings) -> DjiSettings) {
         viewModelScope.launch {
-            settingsRepo.update { it.copy(dji = dji) }
+            settingsRepo.update { it.copy(dji = transform(it.dji)) }
         }
     }
 
-    fun djiWifiPassword(): String = djiSecrets.wifiPassword
+    fun djiWifiPassword(ssid: String): String = djiSecrets.wifiPassword(ssid)
 
-    fun setDjiWifiPassword(password: String) {
-        djiSecrets.wifiPassword = password
+    fun setDjiWifiPassword(ssid: String, password: String) {
+        djiSecrets.setWifiPassword(ssid, password)
     }
 
-    /** Has the DJI camera stream to [rtmpUrl], one of the receive server's URLs. */
-    fun startDjiCamera(rtmpUrl: String) {
+    /**
+     * Has the DJI camera join [wifiSsid] and stream to [rtmpUrl], one of the receive server's URLs.
+     * The network comes from the screen: the field may not have saved it yet.
+     */
+    fun startDjiCamera(rtmpUrl: String, wifiSsid: String, wifiPassword: String) {
         val s = settings.value
         val address = s.dji.deviceAddress
         if (s.camera.videoSource != VideoSourceMode.RTMP_RECEIVE || address == null) {
             Log.w(TAG, "DJI start refused: source ${s.camera.videoSource}, camera chosen ${address != null}")
             return
         }
-        djiController.start(address, djiStartRequest(s.dji, djiSecrets.wifiPassword, rtmpUrl))
+        val dji = s.dji.copy(wifiSsid = wifiSsid)
+        if (wifiSsid != s.dji.wifiSsid) updateDjiSettings { it.copy(wifiSsid = wifiSsid) }
+        djiSecrets.setWifiPassword(wifiSsid, wifiPassword)
+        djiStartedSsid = wifiSsid
+        djiController.start(address, djiStartRequest(dji, wifiPassword, rtmpUrl))
+    }
+
+    private fun rememberDjiSsidOnceStreaming() {
+        viewModelScope.launch {
+            djiController.status.map { it.state == DjiState.STREAMING }.distinctUntilChanged().collect { streaming ->
+                val ssid = djiStartedSsid
+                if (streaming && ssid != null) {
+                    settingsRepo.update { it.copy(dji = it.dji.withRecentWifiSsid(ssid)) }
+                }
+            }
+        }
     }
 
     fun stopDjiCamera() = djiController.stop()
@@ -960,11 +981,6 @@ sealed class Screen {
     data object Licenses : Screen()
 }
 
-/**
- * Switching the video source to RTMP also takes the audio from the camera stream when the
- * microphone was selected (and back), so the default setup needs one setting.
- * An explicitly chosen test tone is kept.
- */
 /** Settings the camera has no choice for are sent as Moblin sends them. */
 internal fun djiStartRequest(dji: DjiSettings, wifiPassword: String, rtmpUrl: String) = DjiStartRequest(
     model = dji.model,
@@ -978,6 +994,11 @@ internal fun djiStartRequest(dji: DjiSettings, wifiPassword: String, rtmpUrl: St
     imageStabilization = if (dji.model.hasImageStabilization) dji.imageStabilization else DjiImageStabilization.OFF,
 )
 
+/**
+ * Switching the video source to RTMP also takes the audio from the camera stream when the
+ * microphone was selected (and back), so the default setup needs one setting.
+ * An explicitly chosen test tone is kept.
+ */
 internal fun audioModeAfterVideoSourceChange(
     previousSource: VideoSourceMode,
     newSource: VideoSourceMode,

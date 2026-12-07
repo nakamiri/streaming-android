@@ -160,7 +160,7 @@ fun ReareamApp(
                 discovering = djiDiscovering,
                 receivesRtmp = settings.camera.videoSource == VideoSourceMode.RTMP_RECEIVE,
                 receiveUrls = rtmpIngestStatus.urls,
-                initialWifiPassword = viewModel::djiWifiPassword,
+                wifiPasswordFor = viewModel::djiWifiPassword,
                 onUpdate = viewModel::updateDjiSettings,
                 onWifiPasswordChange = viewModel::setDjiWifiPassword,
                 onStartDiscovery = viewModel.djiController::startDiscovery,

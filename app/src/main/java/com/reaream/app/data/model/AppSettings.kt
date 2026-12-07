@@ -226,4 +226,13 @@ data class DjiSettings(
     val bitrateKbps: Int = DjiChoices.DEFAULT_BITRATE_KBPS,
     val videoCodec: DjiVideoCodec = DjiVideoCodec.H265,
     val imageStabilization: DjiImageStabilization = DjiImageStabilization.OFF,
-)
+    /** Networks the camera has streamed over, newest first: the phone's hotspot name cannot be read, only remembered. */
+    val recentWifiSsids: List<String> = emptyList(),
+) {
+    fun withRecentWifiSsid(ssid: String): DjiSettings =
+        copy(recentWifiSsids = (listOf(ssid) + recentWifiSsids.filter { it != ssid }).take(MAX_RECENT_SSIDS))
+
+    private companion object {
+        const val MAX_RECENT_SSIDS = 5
+    }
+}

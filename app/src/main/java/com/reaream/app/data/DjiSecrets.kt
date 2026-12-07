@@ -6,10 +6,10 @@ import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-/** The Wi-Fi password handed to the DJI camera, kept apart from the plain settings. */
+/** The Wi-Fi passwords handed to the DJI camera, one per network name, kept apart from the plain settings. */
 class DjiSecrets(context: Context) {
 
-    // A store whose keystore key is gone only costs the password; the user types it again.
+    // A store whose keystore key is gone only costs the passwords; the user types them again.
     private val prefs: SharedPreferences = openOrReset(
         open = {
             EncryptedSharedPreferences.create(
@@ -26,15 +26,15 @@ class DjiSecrets(context: Context) {
         },
     )
 
-    var wifiPassword: String
-        get() = prefs.getString(KEY_WIFI_PASSWORD, null).orEmpty()
-        set(value) {
-            prefs.edit().putString(KEY_WIFI_PASSWORD, value).apply()
-        }
+    fun wifiPassword(ssid: String): String = prefs.getString(KEY_PREFIX + ssid, null).orEmpty()
+
+    fun setWifiPassword(ssid: String, password: String) {
+        prefs.edit().putString(KEY_PREFIX + ssid, password).apply()
+    }
 
     private companion object {
         const val TAG = "DjiSecrets"
         const val PREFS_NAME = "dji_camera"
-        const val KEY_WIFI_PASSWORD = "wifi_password"
+        const val KEY_PREFIX = "wifi_password:"
     }
 }
