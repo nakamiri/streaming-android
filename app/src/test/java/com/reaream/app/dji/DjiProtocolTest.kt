@@ -111,6 +111,7 @@ class DjiProtocolTest {
     fun `battery is read from the status payload`() {
         assertEquals(87, DjiPayloads.batteryPercentage(ByteArray(21).also { it[20] = 87 }))
         assertNull(DjiPayloads.batteryPercentage(ByteArray(20)))
+        assertNull(DjiPayloads.batteryPercentage(ByteArray(34)))
     }
 
     @Test

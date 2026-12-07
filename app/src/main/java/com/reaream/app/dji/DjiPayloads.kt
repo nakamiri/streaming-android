@@ -136,8 +136,8 @@ internal object DjiPayloads {
         return withLength(0x01, body.toByteArray())
     }
 
-    /** Null when the status is too short to hold it. */
-    fun batteryPercentage(statusPayload: ByteArray): Int? = statusPayload.getOrNull(20)?.u8()
+    /** Null when the status does not hold it; a camera running without its battery sends 0. */
+    fun batteryPercentage(statusPayload: ByteArray): Int? = statusPayload.getOrNull(20)?.u8()?.takeIf { it in 1..100 }
 
     // The same text Moblin's JSONEncoder sends: this key order, and "/" escaped.
     private fun startJson(codec: DjiVideoCodec, url: String): String =

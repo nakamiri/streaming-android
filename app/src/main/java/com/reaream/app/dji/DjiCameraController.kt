@@ -295,8 +295,11 @@ class DjiCameraController(private val context: Context) {
             Log.d(TAG, "Discarding ${value.size} bytes that are not a frame")
             return
         }
-        Log.d(TAG, "Received ${message.describe()}")
+        val before = session.state
+        // While streaming the camera reports several times a second; only the setup is worth logging.
+        if (before != DjiState.STREAMING) Log.d(TAG, "Received ${message.describe()}")
         session.onMessage(message)
+        if (session.state != before) Log.i(TAG, "$before -> ${session.state}")
         when (session.state) {
             DjiState.WIFI_SETUP_FAILED -> fail(
                 "カメラが Wi-Fi につながりませんでした。ネットワーク名とパスワードを確かめてください。",
