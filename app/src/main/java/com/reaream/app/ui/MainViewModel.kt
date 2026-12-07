@@ -71,6 +71,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         set(value) { _youtubeBroadcastId.value = value }
     // Counts YouTube starts, so a broadcast end that finishes late leaves a newer start alone even on the same id.
     private var youtubeSession = 0
+    /** Audio capture, chat and the foreground service run for the stream: from before it connects until it stops. */
     private var streamingResourcesActive = false
     private var lastObservedSelectedStreamConfig: StreamConfig? = null
 
@@ -509,7 +510,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(audio = it.audio.copy(inputMode = next))
             }.audio.inputMode
             audioCapture.inputMode = next
-            if (streamState.value.isStreaming) {
+            if (streamingResourcesActive) {
                 restartAudioCaptureForStreaming()
             }
         }
@@ -541,7 +542,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.update { it.copy(audio = it.audio.copy(inputMode = mode)) }
             audioCapture.inputMode = mode
-            if (streamState.value.isStreaming) {
+            if (streamingResourcesActive) {
                 restartAudioCaptureForStreaming()
             }
         }
@@ -648,7 +649,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (audioMode != previousAudioMode) {
                 audioCapture.inputMode = audioMode
-                if (streamState.value.isStreaming) {
+                if (streamingResourcesActive) {
                     restartAudioCaptureForStreaming()
                 }
             }
@@ -693,7 +694,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audioCapture.inputMode = updated.inputMode
             audioCapture.toneFrequencyHz = updated.toneFrequencyHz
 
-            if (streamState.value.isStreaming && previous.inputMode != updated.inputMode) {
+            if (streamingResourcesActive && previous.inputMode != updated.inputMode) {
                 restartAudioCaptureForStreaming()
             }
         }
