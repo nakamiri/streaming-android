@@ -1,5 +1,6 @@
 package com.reaream.app.ui.stream
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,8 +9,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -17,7 +24,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reaream.app.dji.DjiControlStatus
+import com.reaream.app.dji.DjiState
 import com.reaream.app.streaming.ingest.RtmpIngestStatus
+import com.reaream.app.ui.settings.djiStateLabel
+import kotlinx.coroutines.delay
 
 /** One line of RTMP receive status shown in the control bar; [isError] colours it as an error. */
 data class RtmpIngestStatusLine(val text: String, val isError: Boolean)
@@ -49,16 +60,24 @@ fun RtmpIngestOverlay(
     status: RtmpIngestStatus,
     videoFromRtmp: Boolean,
     modifier: Modifier = Modifier,
+    dji: DjiPanel? = null,
 ) {
     Box(modifier = modifier) {
         if (showsWaitingPanel(status, videoFromRtmp)) {
-            WaitingPanel(status, Modifier.align(Alignment.Center))
+            WaitingPanel(status, dji, Modifier.align(Alignment.Center))
         }
     }
 }
 
+/** The DJI camera chosen in settings, offered in the waiting panel to have it stream (again). */
+class DjiPanel(
+    val cameraName: String,
+    val status: DjiControlStatus,
+    val onStart: () -> Unit,
+)
+
 @Composable
-private fun WaitingPanel(status: RtmpIngestStatus, modifier: Modifier = Modifier) {
+private fun WaitingPanel(status: RtmpIngestStatus, dji: DjiPanel?, modifier: Modifier = Modifier) {
     val title = when (status.phase) {
         RtmpIngestStatus.Phase.STOPPED -> "RTMP受信を準備しています"
         RtmpIngestStatus.Phase.WAITING -> "配信元からのRTMP配信を待っています"
@@ -102,5 +121,35 @@ private fun WaitingPanel(status: RtmpIngestStatus, modifier: Modifier = Modifier
         status.error?.let {
             Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp)
         }
+        dji?.let { DjiSection(it) }
     }
+}
+
+private const val STREAM_ARRIVAL_MS = 10_000L
+
+@Composable
+private fun DjiSection(dji: DjiPanel) {
+    val state = dji.status.state
+    // Streaming as far as Bluetooth knows, yet no video for a while: the camera's stream dropped.
+    // Counted from the start, while the camera is still connecting, and from when video last stopped,
+    // as this panel shows only without video; starting over too soon would cut either off.
+    val since = dji.status.streamingSinceMs
+    val videoStoppedAt = remember { SystemClock.elapsedRealtime() }
+    var dropped by remember(since) { mutableStateOf(false) }
+    LaunchedEffect(since) {
+        if (since == null) return@LaunchedEffect
+        delay((maxOf(since, videoStoppedAt) + STREAM_ARRIVAL_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        dropped = true
+    }
+    if (state == DjiState.IDLE || (state == DjiState.STREAMING && dropped)) {
+        Button(onClick = dji.onStart) {
+            Text(if (state == DjiState.IDLE) "${dji.cameraName} に配信させる" else "${dji.cameraName} に配信させ直す")
+        }
+    } else {
+        Text("${dji.cameraName}: ${djiStateLabel(state)}", color = Color.White, fontSize = 13.sp)
+        if (state == DjiState.PAIRING) {
+            Text("カメラの画面でペアリングを許可してください。", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+        }
+    }
+    dji.status.error?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
 }

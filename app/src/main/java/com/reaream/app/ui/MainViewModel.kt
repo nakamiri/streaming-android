@@ -25,6 +25,15 @@ import com.reaream.app.streaming.ingest.IngestVideoSink
 import com.reaream.app.streaming.ingest.RtmpIngestController
 import com.reaream.app.streaming.ingest.RtmpIngestStatus
 import com.reaream.app.streaming.ingest.systemInterfaceAddresses
+import com.reaream.app.data.DjiSecrets
+import com.reaream.app.data.model.DjiSettings
+import com.reaream.app.dji.DjiCameraController
+import com.reaream.app.dji.DjiChoices
+import com.reaream.app.dji.DjiImageStabilization
+import com.reaream.app.dji.DjiPermissions
+import com.reaream.app.dji.DjiStartRequest
+import com.reaream.app.dji.DjiState
+import com.reaream.app.dji.DjiVideoCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -63,6 +72,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Server start/stop binds sockets and joins threads: keep it off the main thread, in order.
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ingestDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    /** Tells a DJI camera over Bluetooth to stream to the receive server. */
+    val djiController = DjiCameraController(application)
+    private val djiSecrets by lazy { DjiSecrets(application) }
+    private var djiStartedSsid: String? = null
 
     val youtubeAuthManager = YouTubeAuthManager(application)
     val youtubeApiClient = YouTubeApiClient(youtubeAuthManager)
@@ -128,6 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var thermalStatusListener: PowerManager.OnThermalStatusChangedListener? = null
 
     init {
+        rememberDjiSsidOnceStreaming()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val powerManager = application.getSystemService(PowerManager::class.java)
             val listener = PowerManager.OnThermalStatusChangedListener { streamingEngine.deviceThermalStatus = it }
@@ -759,6 +774,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateDjiSettings(transform: (DjiSettings) -> DjiSettings) {
+        viewModelScope.launch {
+            settingsRepo.update { it.copy(dji = transform(it.dji)) }
+        }
+    }
+
+    fun djiWifiPassword(ssid: String): String = djiSecrets.wifiPassword(ssid)
+
+    /**
+     * Has the DJI camera join [wifiSsid] and stream to [rtmpUrl], one of the receive server's URLs.
+     * The network comes from the screen: the field may not have saved it yet.
+     */
+    fun startDjiCamera(rtmpUrl: String, wifiSsid: String, wifiPassword: String) {
+        val s = settings.value
+        val address = s.dji.deviceAddress
+        if (s.camera.videoSource != VideoSourceMode.RTMP_RECEIVE || address == null) {
+            Log.w(TAG, "DJI start refused: source ${s.camera.videoSource}, camera chosen ${address != null}")
+            return
+        }
+        val request = djiStartRequest(s.dji.copy(wifiSsid = wifiSsid), wifiPassword, rtmpUrl)
+        // Settings the camera cannot take are not kept, or the main screen's button would repeat the refusal.
+        val accepted = request.problem() == null
+        val url = if (accepted) rtmpUrl else s.dji.lastRtmpUrl
+        if (wifiSsid != s.dji.wifiSsid || url != s.dji.lastRtmpUrl) {
+            updateDjiSettings { it.copy(wifiSsid = wifiSsid, lastRtmpUrl = url) }
+        }
+        if (accepted) djiSecrets.setWifiPassword(wifiSsid, wifiPassword)
+        djiStartedSsid = wifiSsid
+        djiController.start(address, request)
+    }
+
+    private fun rememberDjiSsidOnceStreaming() {
+        viewModelScope.launch {
+            djiController.status.map { it.state == DjiState.STREAMING }.distinctUntilChanged().collect { streaming ->
+                val ssid = djiStartedSsid
+                if (streaming && ssid != null) {
+                    settingsRepo.update { it.copy(dji = it.dji.withRecentWifiSsid(ssid)) }
+                }
+            }
+        }
+    }
+
+    fun stopDjiCamera() = djiController.stop()
+
+    /**
+     * Has the DJI camera stream again with the saved settings, for when its stream dropped.
+     * Opens the DJI camera screen when something it needs is missing there.
+     */
+    fun restartDjiCamera() {
+        val dji = settings.value.dji
+        val urls = rtmpIngestStatus.value.urls
+        val url = dji.lastRtmpUrl?.takeIf { it in urls } ?: urls.firstOrNull()
+        val password = djiSecrets.wifiPassword(dji.wifiSsid)
+        if (url == null || dji.wifiSsid.isEmpty() || password.isEmpty() ||
+            !DjiPermissions.granted(getApplication())
+        ) {
+            navigate(Screen.DjiCamera)
+            return
+        }
+        startDjiCamera(url, dji.wifiSsid, password)
+    }
+
     fun updateWidgetSettings(widgets: WidgetSettings) {
         viewModelScope.launch {
             settingsRepo.update { it.copy(widgets = widgets) }
@@ -786,6 +863,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         stopStreamingResources()
         rtmpIngest.stop()
+        djiController.stop()
+        djiController.release()
         streamingEngine.release()
         audioCapture.release()
         chatManager.release()
@@ -919,7 +998,22 @@ sealed class Screen {
     data object StreamWizard : Screen()
     data object WidgetSettings : Screen()
     data object YouTubeBroadcasts : Screen()
+    data object DjiCamera : Screen()
+    data object Licenses : Screen()
 }
+
+/** Settings the camera has no choice for are sent as Moblin sends them. */
+internal fun djiStartRequest(dji: DjiSettings, wifiPassword: String, rtmpUrl: String) = DjiStartRequest(
+    model = dji.model,
+    wifiSsid = dji.wifiSsid,
+    wifiPassword = wifiPassword,
+    rtmpUrl = rtmpUrl,
+    resolution = dji.resolution,
+    fps = if (dji.model.hasFps) dji.fps else DjiChoices.DEFAULT_FPS,
+    bitrateKbps = dji.bitrateKbps ?: DjiChoices.autoBitrateKbps(dji.resolution),
+    videoCodec = if (dji.model.hasVideoCodec) dji.videoCodec else DjiVideoCodec.H265,
+    imageStabilization = if (dji.model.hasImageStabilization) dji.imageStabilization else DjiImageStabilization.OFF,
+)
 
 /**
  * Switching the video source to RTMP also takes the audio from the camera stream when the
