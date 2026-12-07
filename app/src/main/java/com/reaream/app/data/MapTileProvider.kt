@@ -36,6 +36,10 @@ class MapTileProvider {
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to fetch map tile", e)
                     null
+                } catch (e: Error) {
+                    // The gate must still hear that this fetch ended, or no later map is fetched.
+                    Log.e(TAG, "Map composition failed", e)
+                    null
                 }
                 if (map != null) _mapBitmap.value = map.bitmap
                 request = when (val next = gate.finished(complete = map?.complete == true)) {
@@ -70,22 +74,25 @@ class MapTileProvider {
         val canvas = Canvas(combined)
         var complete = true
 
+        val missingPaint = Paint().apply { color = Color.LTGRAY }
         for (dy in -1..1) {
             for (dx in -1..1) {
-                val tx = tileX + dx
+                val tx = wrapTileX(tileX + dx, zoom)
                 val ty = tileY + dy
+                val left = ((dx + 1) * 256).toFloat()
+                val top = ((dy + 1) * 256).toFloat()
+                // Past the pole there is no tile to download: the gray square is the final picture.
+                if (!isTileYInRange(ty, zoom)) {
+                    canvas.drawRect(left, top, left + 256, top + 256, missingPaint)
+                    continue
+                }
                 try {
                     val tile = fetchTile(tx, ty, zoom)
-                    canvas.drawBitmap(tile, ((dx + 1) * 256).toFloat(), ((dy + 1) * 256).toFloat(), null)
+                    canvas.drawBitmap(tile, left, top, null)
                     if (tile != combined) tile.recycle()
                 } catch (e: Exception) {
                     complete = false
-                    // Fill with gray if tile fails
-                    val paint = Paint().apply { color = Color.LTGRAY }
-                    canvas.drawRect(
-                        ((dx + 1) * 256).toFloat(), ((dy + 1) * 256).toFloat(),
-                        ((dx + 2) * 256).toFloat(), ((dy + 2) * 256).toFloat(), paint
-                    )
+                    canvas.drawRect(left, top, left + 256, top + 256, missingPaint)
                 }
             }
         }
