@@ -70,6 +70,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentYoutubeBroadcastId: String?
         get() = _youtubeBroadcastId.value
         set(value) { _youtubeBroadcastId.value = value }
+    // Counts YouTube starts, so a broadcast end that finishes late leaves a newer start alone even on the same id.
+    private var youtubeSession = 0
     private var streamingResourcesActive = false
     private var lastObservedSelectedStreamConfig: StreamConfig? = null
 
@@ -317,6 +319,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             result.onSuccess { (broadcastId, ingestion) ->
                 Log.d(TAG, "YouTube setup success: broadcastId=$broadcastId, rtmpUrl=${ingestion.rtmpUrl}")
+                youtubeSession++
                 currentYoutubeBroadcastId = broadcastId
                 _youtubeLiveUrl.value = "https://youtube.com/watch?v=$broadcastId"
                 val oauthConfig = config.copy(
@@ -406,12 +409,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val broadcastId = currentYoutubeBroadcastId
         if (broadcastId != null) {
             if (endBroadcast) {
+                val session = youtubeSession
                 viewModelScope.launch {
-                    youtubeApiClient.transitionBroadcast(broadcastId, "complete")
-                    // A new broadcast may have started while this call was in flight; its id and URL stay.
-                    if (currentYoutubeBroadcastId == broadcastId) {
+                    val result = youtubeApiClient.transitionBroadcast(broadcastId, "complete")
+                    // A start made while this call was in flight keeps its id and URL.
+                    if (youtubeSession != session) return@launch
+                    result.onSuccess {
                         currentYoutubeBroadcastId = null
                         _youtubeLiveUrl.value = null
+                    }.onFailure { error ->
+                        // The id stays, so the picker and the broadcast list can still end it.
+                        Log.w(TAG, "Ending broadcast $broadcastId failed: ${error.message}")
+                        _youtubeSetupError.value = "YouTube の配信枠を終了できませんでした。枠は終了されずに残っています。" +
+                            "Settings > YouTube 配信枠から終了してください。（${error.message}）"
                     }
                 }
             }
