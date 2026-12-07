@@ -19,7 +19,6 @@ import com.reaream.app.data.model.isLandscapeFrame
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -47,10 +46,12 @@ class WidgetRenderer {
     private var cachedClockFormatter: SimpleDateFormat? = null
     private var lastOverlayKey: OverlayKey? = null
     private var lastOverlayVisible = false
-    private val overlayVersionCounter = AtomicInteger(0)
 
-    val overlayVersion: Int
-        get() = overlayVersionCounter.get()
+    // What each widget drew last time, to find the pixels a redraw actually changed.
+    private var drawnPatches: Map<String, WidgetPatch> = emptyMap()
+    private var currentPatches = HashMap<String, WidgetPatch>()
+    private var pendingFullUpload = true
+    private val pendingUploadRects = ArrayList<PixelRect>()
 
     private val textPaint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -92,11 +93,9 @@ class WidgetRenderer {
      */
     fun renderOverlayBitmap(width: Int, height: Int, settings: WidgetSettings): Bitmap? {
         if (!hasAnyEnabledWidget(settings)) {
-            if (lastOverlayVisible || lastOverlayKey != null) {
-                overlayVersionCounter.incrementAndGet()
-            }
             lastOverlayKey = null
             lastOverlayVisible = false
+            invalidateUpload()
             return null
         }
 
@@ -106,27 +105,63 @@ class WidgetRenderer {
             return if (lastOverlayVisible) bitmap else null
         }
 
+        val previousKey = lastOverlayKey
+        // Sizes and positions follow the settings and density: any change there may move every widget.
+        if (previousKey == null || previousKey.settingsHash != overlayData.key.settingsHash ||
+            previousKey.densityBits != overlayData.key.densityBits
+        ) {
+            invalidateUpload()
+        }
         lastOverlayKey = overlayData.key
         bitmap.eraseColor(Color.TRANSPARENT)
         dirtyRect.setEmpty()
+        currentPatches = HashMap()
 
         val landscape = isLandscapeFrame(width, height)
         overlayData.mapBitmap?.let { mapBmp ->
-            drawMap(overlayCanvas ?: return null, width, height, settings.mapWidget, landscape, mapBmp)
+            val rect = drawMap(overlayCanvas ?: return null, width, height, settings.mapWidget, landscape, mapBmp)
+            currentPatches["map"] = WidgetPatch(rect, overlayData.key.mapIdentity to overlayData.key.mapGeneration)
         }
         overlayData.clockText?.let { text ->
-            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.clockWidget.xFor(landscape), settings.clockWidget.yFor(landscape), settings.clockWidget.fontSize)
+            val rect = drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.clockWidget.xFor(landscape), settings.clockWidget.yFor(landscape), settings.clockWidget.fontSize)
+            currentPatches["clock"] = WidgetPatch(rect, text)
         }
         overlayData.locationText?.let { text ->
-            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.locationWidget.xFor(landscape), settings.locationWidget.yFor(landscape), settings.locationWidget.fontSize)
+            val rect = drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.locationWidget.xFor(landscape), settings.locationWidget.yFor(landscape), settings.locationWidget.fontSize)
+            currentPatches["location"] = WidgetPatch(rect, text)
         }
         overlayData.speedText?.let { text ->
-            drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.speedWidget.xFor(landscape), settings.speedWidget.yFor(landscape), settings.speedWidget.fontSize)
+            val rect = drawTextWidget(overlayCanvas ?: return null, width, height, text, settings.speedWidget.xFor(landscape), settings.speedWidget.yFor(landscape), settings.speedWidget.fontSize)
+            currentPatches["speed"] = WidgetPatch(rect, text)
         }
 
         lastOverlayVisible = !dirtyRect.isEmpty
-        overlayVersionCounter.incrementAndGet()
+        val pad = kotlin.math.ceil(UPLOAD_PAD_DP * screenDensity).toInt()
+        pendingUploadRects += changedOverlayRegions(drawnPatches, currentPatches, pad, width, height)
+        // Nobody takes the regions on the YUV path; past a few redraws one full copy is as cheap anyway.
+        if (pendingUploadRects.size > MAX_PENDING_UPLOAD_RECTS) {
+            pendingFullUpload = true
+            pendingUploadRects.clear()
+        }
+        drawnPatches = currentPatches
         return if (lastOverlayVisible) bitmap else null
+    }
+
+    /**
+     * Regions of the overlay bitmap changed since the previous call, for a GPU copy that only
+     * re-sends those pixels. [OverlayUpload.full] means the whole bitmap must be sent.
+     */
+    fun takeOverlayUpload(): OverlayUpload {
+        val upload = OverlayUpload(pendingFullUpload, pendingUploadRects.toList())
+        pendingFullUpload = false
+        pendingUploadRects.clear()
+        return upload
+    }
+
+    private fun invalidateUpload() {
+        pendingFullUpload = true
+        pendingUploadRects.clear()
+        drawnPatches = emptyMap()
     }
 
     private fun hasAnyEnabledWidget(settings: WidgetSettings): Boolean {
@@ -214,7 +249,7 @@ class WidgetRenderer {
         config: MapWidgetConfig,
         landscape: Boolean,
         mapBitmap: Bitmap,
-    ) {
+    ): PixelRect {
         val mapSize = (config.sizeDp * screenDensity).toInt().coerceIn(50, minOf(width, height))
 
         val x = (config.xFor(landscape) * width).coerceIn(0f, (width - mapSize).coerceAtLeast(0).toFloat())
@@ -231,7 +266,9 @@ class WidgetRenderer {
         borderPaint.strokeWidth = MAP_WIDGET_BORDER_DP * screenDensity
         canvas.drawRoundRect(dst, corner, corner, borderPaint)
 
-        dirtyRect.union(dst.left.toInt(), dst.top.toInt(), dst.right.toInt() + 1, dst.bottom.toInt() + 1)
+        val drawn = PixelRect(dst.left.toInt(), dst.top.toInt(), dst.right.toInt() + 1, dst.bottom.toInt() + 1)
+        dirtyRect.union(drawn.left, drawn.top, drawn.right, drawn.bottom)
+        return drawn
     }
 
     private fun drawTextWidget(
@@ -242,7 +279,7 @@ class WidgetRenderer {
         xPct: Float,
         yPct: Float,
         fontSize: Int,
-    ) {
+    ): PixelRect {
         textPaint.textSize = fontSize * screenDensity
 
         // Same box as WidgetBadge on screen, so a widget sits where the preview shows it.
@@ -261,7 +298,9 @@ class WidgetRenderer {
         val baseline = y + padY + (lineHeight - (metrics.descent - metrics.ascent)) / 2 - metrics.ascent
         canvas.drawText(text, x + padX, baseline, textPaint)
 
-        dirtyRect.union(x.toInt(), y.toInt(), (x + bgW).toInt() + 1, (y + bgH).toInt() + 1)
+        val drawn = PixelRect(x.toInt(), y.toInt(), (x + bgW).toInt() + 1, (y + bgH).toInt() + 1)
+        dirtyRect.union(drawn.left, drawn.top, drawn.right, drawn.bottom)
+        return drawn
     }
 
     private fun ensureBitmap(width: Int, height: Int): Bitmap {
@@ -274,7 +313,7 @@ class WidgetRenderer {
         overlayCanvas = Canvas(newBitmap)
         lastOverlayKey = null
         lastOverlayVisible = false
-        overlayVersionCounter.incrementAndGet()
+        invalidateUpload()
         return newBitmap
     }
 
@@ -284,7 +323,7 @@ class WidgetRenderer {
         overlayCanvas = null
         lastOverlayKey = null
         lastOverlayVisible = false
-        overlayVersionCounter.incrementAndGet()
+        invalidateUpload()
     }
 
     private data class OverlayData(
@@ -316,6 +355,52 @@ internal const val TEXT_WIDGET_CORNER_DP = 6f
 internal const val TEXT_WIDGET_LINE_HEIGHT = 1.2f
 internal const val MAP_WIDGET_CORNER_DP = 8f
 internal const val MAP_WIDGET_BORDER_DP = 2f
+
+/** Margin around a widget's box for what is drawn outside it: the map border's outer half and text shadows. */
+internal const val UPLOAD_PAD_DP = 8f
+private const val MAX_PENDING_UPLOAD_RECTS = 32
+
+/** Pixel rectangle, right and bottom exclusive. */
+data class PixelRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
+class OverlayUpload(val full: Boolean, val rects: List<PixelRect>)
+
+/** Where one widget drew and what it showed; equal patches draw identical pixels. */
+internal data class WidgetPatch(val rect: PixelRect, val content: Any?)
+
+/**
+ * Areas that differ between two redraws of an overlay that is erased each time: a widget that
+ * moved or changed counts at both its old and its new place. Each area is widened by [pad] and
+ * clipped to [width]x[height].
+ */
+internal fun changedOverlayRegions(
+    previous: Map<String, WidgetPatch>,
+    current: Map<String, WidgetPatch>,
+    pad: Int,
+    width: Int,
+    height: Int,
+): List<PixelRect> {
+    val changed = ArrayList<PixelRect>()
+    for (id in previous.keys + current.keys) {
+        val before = previous[id]
+        val after = current[id]
+        if (before == after) continue
+        before?.let { changed += it.rect }
+        after?.let { changed += it.rect }
+    }
+    return changed.mapNotNull { r ->
+        val clipped = PixelRect(
+            (r.left - pad).coerceAtLeast(0),
+            (r.top - pad).coerceAtLeast(0),
+            (r.right + pad).coerceAtMost(width),
+            (r.bottom + pad).coerceAtMost(height),
+        )
+        clipped.takeIf { it.width > 0 && it.height > 0 }
+    }.distinct()
+}
 
 internal fun textWidgetBoxSize(textWidth: Float, lineHeight: Float, density: Float): Pair<Float, Float> =
     Pair(textWidth + TEXT_WIDGET_PADDING_X_DP * density * 2, lineHeight + TEXT_WIDGET_PADDING_Y_DP * density * 2)

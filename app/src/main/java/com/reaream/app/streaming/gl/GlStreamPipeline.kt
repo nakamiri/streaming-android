@@ -89,7 +89,8 @@ class GlStreamPipeline(
     private var cameraProgram: Int = 0
     private var overlayProgram: Int = 0
     private var overlayTexId: Int = 0
-    private var uploadedOverlayVersion: Int = -1
+    private var overlayTexWidth: Int = 0
+    private var overlayTexHeight: Int = 0
 
     // Camera shader locations
     private var camPosAttr = 0
@@ -274,7 +275,7 @@ class GlStreamPipeline(
             encW = 0
             encH = 0
             encoderTimeline.reset()
-            uploadedOverlayVersion = -1
+            invalidateOverlayTexture()
             onFirstFrameReady = null
             firstFrameCallbackFired = false
             Log.i(TAG, "Encoder surface detached")
@@ -368,7 +369,7 @@ class GlStreamPipeline(
                 GLES20.glDeleteTextures(1, intArrayOf(overlayTexId), 0)
                 overlayTexId = 0
             }
-            uploadedOverlayVersion = -1
+            invalidateOverlayTexture()
             if (cameraProgram != 0) {
                 GLES20.glDeleteProgram(cameraProgram)
                 cameraProgram = 0
@@ -502,16 +503,13 @@ class GlStreamPipeline(
         } else {
             null
         }
-        val overlayVersion = widgetRenderer.overlayVersion
         val frameTimestampNs = if (external) nextExternalTimestampNs() else st.timestamp
 
         if (hasEncoder && encW > 0 && encH > 0) {
-            if (overlay == null) {
-                uploadedOverlayVersion = -1
-            }
             val encoderSurface = encoderEglSurface ?: return
             eglCore.makeCurrent(encoderSurface)
-            drawScene(input, texMatrix, overlay, overlayVersion, encW, encH, rotation, mirror = false, drawSource)
+            if (overlay == null) invalidateOverlayTexture() else uploadOverlay(overlay)
+            drawScene(input, texMatrix, overlay != null, encW, encH, rotation, mirror = false, drawSource)
             val presentationNs = encoderTimeline.presentationTimeNs(frameTimestampNs, System.nanoTime())
             val eglDisplay = eglCore.eglDisplay ?: return
             EGLExt.eglPresentationTimeANDROID(
@@ -540,11 +538,10 @@ class GlStreamPipeline(
                 drawScene(
                     input,
                     texMatrix,
-                    null,
-                    overlayVersion,
-                    dispW,
-                    dispH,
-                    rotation,
+                    drawOverlay = false,
+                    viewWidth = dispW,
+                    viewHeight = dispH,
+                    rotationDegrees = rotation,
                     mirror = mirrorPreview && !external,
                     drawSource = drawSource,
                 )
@@ -569,8 +566,7 @@ class GlStreamPipeline(
     private fun drawScene(
         input: VideoInput,
         texTransform: FloatArray,
-        overlay: Bitmap?,
-        overlayVersion: Int,
+        drawOverlay: Boolean,
         viewWidth: Int,
         viewHeight: Int,
         rotationDegrees: Int,
@@ -591,13 +587,7 @@ class GlStreamPipeline(
 
         if (drawSource) drawSourceQuad(input.texId, texTransform)
 
-        if (overlay != null) {
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
-            if (overlayVersion != uploadedOverlayVersion) {
-                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, overlay, 0)
-                uploadedOverlayVersion = overlayVersion
-            }
-
+        if (drawOverlay) {
             GLES20.glUseProgram(overlayProgram)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
@@ -631,6 +621,29 @@ class GlStreamPipeline(
         GLES20.glVertexAttribPointer(camTexAttr, 2, GLES20.GL_FLOAT, false, 0, cameraTexBuf)
         GLES20.glEnableVertexAttribArray(camTexAttr)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    /** Sends the overlay to its texture: the whole bitmap when the texture is new, else only the regions that changed. */
+    private fun uploadOverlay(overlay: Bitmap) {
+        val upload = widgetRenderer.takeOverlayUpload()
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
+        if (upload.full || overlayTexWidth != overlay.width || overlayTexHeight != overlay.height) {
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, overlay, 0)
+            overlayTexWidth = overlay.width
+            overlayTexHeight = overlay.height
+            return
+        }
+        for (rect in upload.rects) {
+            val patch = Bitmap.createBitmap(overlay, rect.left, rect.top, rect.width, rect.height)
+            GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, rect.left, rect.top, patch)
+            if (patch !== overlay) patch.recycle()
+        }
+    }
+
+    private fun invalidateOverlayTexture() {
+        overlayTexWidth = 0
+        overlayTexHeight = 0
     }
 
     private fun nextExternalTimestampNs(): Long {
