@@ -136,14 +136,19 @@ class StreamingEngine {
     enum class ConnectionQuality { UNKNOWN, GOOD, FAIR, POOR }
 
     fun startStreaming(config: StreamConfig) {
-        if (_state.value.isStreaming || _state.value.isConnecting) return
+        if (_state.value.isStreaming || _state.value.isConnecting) {
+            Log.w(TAG, "Start ignored: streaming=${_state.value.isStreaming} connecting=${_state.value.isConnecting}")
+            return
+        }
 
         config.startValidationError()?.let {
+            Log.w(TAG, "Start refused: $it")
             showError(it)
             return
         }
 
         val session = sessionVersion.incrementAndGet()
+        Log.i(TAG, "Start: session=$session ${config.protocol} ${config.resolution} ${config.fps}fps")
         currentConfig = config
         sessionAudioChannels = audioChannelCount
         pendingAudioPcm = PcmFrameBuffer(AUDIO_AAC_FRAME_BYTES * sessionAudioChannels)
@@ -180,6 +185,7 @@ class StreamingEngine {
                 withTimeout(10_000L) { createdConnection.connect() }
 
                 if (!isSessionActive(session)) {
+                    Log.w(TAG, "Session $session was stopped while connecting")
                     try {
                         createdConnection.disconnect()
                     } catch (_: Exception) {
@@ -187,6 +193,7 @@ class StreamingEngine {
                     return@launch
                 }
 
+                Log.i(TAG, "Connected: session=$session")
                 startTimeNanos = System.nanoTime()
                 audioClock.reset()
                 videoClock.reset()
@@ -965,6 +972,7 @@ class StreamingEngine {
     }
 
     private suspend fun shutdownStreaming(error: String?) {
+        Log.i(TAG, "Shutdown: error=$error")
         shutdownMutex.withLock {
             sessionVersion.incrementAndGet()
 

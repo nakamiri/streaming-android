@@ -201,6 +201,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleStreaming() {
         val state = streamState.value
+        // The one trace of a tap that starts nothing: without it a lost tap and an ignored one look alike.
+        Log.i(TAG, "Go Live tapped: streaming=${state.isStreaming} connecting=${state.isConnecting} startPending=${_startPending.value}")
         if (state.isStreaming || state.isConnecting) {
             if (currentYoutubeBroadcastId != null) {
                 _stopConfirmVisible.value = true
@@ -252,10 +254,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _broadcastPicker.value = BroadcastPickerState(isLoading = true, isVisible = true, config = config)
 
             // Fetch existing broadcasts (upcoming + live)
-            val upcoming = youtubeApiClient.listBroadcasts("upcoming").getOrDefault(emptyList())
-            val live = youtubeApiClient.listBroadcasts("active").getOrDefault(emptyList())
+            val upcoming = youtubeApiClient.listBroadcasts("upcoming")
+                .onFailure { Log.w(TAG, "Listing upcoming broadcasts failed: ${it.message}") }.getOrDefault(emptyList())
+            val live = youtubeApiClient.listBroadcasts("active")
+                .onFailure { Log.w(TAG, "Listing live broadcasts failed: ${it.message}") }.getOrDefault(emptyList())
             val all = live + upcoming
             lastListedBroadcasts = all
+            Log.i(TAG, "Broadcasts listed: live=${live.size} upcoming=${upcoming.size}")
 
             // The broadcast chosen in the wizard starts without asking again while YouTube still lists it.
             // The picker's buttons work while the list loads; a choice made there must not be overridden.
@@ -275,17 +280,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissBroadcastPicker() {
+        Log.i(TAG, "Broadcast picker closed without a start")
         _broadcastPicker.value = BroadcastPickerState()
         _startPending.value = false
     }
 
     fun startWithBroadcast(existingBroadcastId: String?) {
-        val config = _broadcastPicker.value.config ?: return
+        val config = _broadcastPicker.value.config ?: run {
+            Log.w(TAG, "Broadcast chosen with no picker open")
+            return
+        }
         _broadcastPicker.value = BroadcastPickerState()
 
         viewModelScope.launch {
             _youtubeSetupError.value = null
-            Log.d("MainViewModel", "Starting YouTube OAuth streaming, existingBroadcast=$existingBroadcastId")
+            Log.d(TAG, "Starting YouTube OAuth streaming, existingBroadcast=$existingBroadcastId")
 
             val resolutionStr = when (config.resolution) {
                 Resolution.HD_720 -> "720p"
@@ -307,7 +316,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             result.onSuccess { (broadcastId, ingestion) ->
-                Log.d("MainViewModel", "YouTube setup success: broadcastId=$broadcastId, rtmpUrl=${ingestion.rtmpUrl}")
+                Log.d(TAG, "YouTube setup success: broadcastId=$broadcastId, rtmpUrl=${ingestion.rtmpUrl}")
                 currentYoutubeBroadcastId = broadcastId
                 _youtubeLiveUrl.value = "https://youtube.com/watch?v=$broadcastId"
                 val oauthConfig = config.copy(
@@ -320,7 +329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _startPending.value = false
                 }
             }.onFailure { error ->
-                Log.e("MainViewModel", "YouTube setup failed", error)
+                Log.e(TAG, "YouTube setup failed", error)
                 if (error is BroadcastNotUsableException && existingBroadcastId != null) {
                     // A saved broadcast would fail the same way on every start: forget it and ask again.
                     settingsRepo.update { it.copy(streams = withoutSavedBroadcast(it.streams, existingBroadcastId)) }
@@ -348,6 +357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         config.startValidationError()?.let { error ->
+            Log.w(TAG, "Start refused: $error")
             streamingEngine.showError(error)
             return
         }
@@ -368,6 +378,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         audioCapture.inputMode = settings.value.audio.inputMode
         audioCapture.toneFrequencyHz = settings.value.audio.toneFrequencyHz
         if (!audioCapture.start(context)) {
+            Log.w(TAG, "Start refused: audio input did not start (mode=${audioCapture.inputMode})")
             streamingEngine.showError("音声入力の初期化に失敗したため、配信を開始できません。")
             return
         }
@@ -773,6 +784,7 @@ internal fun liveStreamConfig(savedConfig: StreamConfig, active: StreamConfig?):
     )
 }
 
+private const val TAG = "MainViewModel"
 private val VIDEO_BITRATE_PRESETS_KBPS = listOf(4000, 5000, 6000, 8000)
 private val AUDIO_BITRATE_PRESETS_KBPS = listOf(96, 128, 160, 192)
 

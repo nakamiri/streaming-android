@@ -239,6 +239,11 @@ adb logcat -d -s "StreamingEngine:*" | grep -E "Error|Video" | head -20
 # エラーのみ
 adb logcat -d -s "RtmpConnection:*" "RtmpSender:*" | grep -E "Broken|Error|failed" | head -10
 
+# Go Live を押しても配信が始まらないとき（タップが届いたか、どこで止まったか）
+# 「Go Live tapped」が無ければタップがアプリに届いていない（接続中はボタンが無効で、押しても届かない）
+# あれば続く行に止まった理由が出る。YouTube の API エラーは YouTubeApi タグに出る
+adb logcat -d -s "MainViewModel:*" "StreamingEngine:*" "YouTubeApi:*" | grep -vE ":[[:space:]]+at " | tail -40
+
 # 位置情報プロバイダーのログ
 adb logcat -d -s "LocationProvider:*"
 
