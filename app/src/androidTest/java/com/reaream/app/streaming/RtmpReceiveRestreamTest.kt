@@ -358,6 +358,8 @@ class RtmpReceiveRestreamTest {
     private fun waitUntil(description: String, timeoutMs: Long, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (!condition()) {
+            // Without auto reconnect an engine error is final, so waiting longer cannot help.
+            engine.state.value.error?.let { fail("Engine failed while waiting for $description: $it; ${snapshot()}") }
             if (SystemClock.elapsedRealtime() > deadline) {
                 fail("Timed out waiting for $description; ${snapshot()}")
             }
