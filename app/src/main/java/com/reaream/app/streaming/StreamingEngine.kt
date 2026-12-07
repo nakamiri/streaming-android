@@ -30,12 +30,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.TimeoutCancellationException
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicInteger
@@ -176,6 +178,16 @@ class StreamingEngine {
         scope.launch {
             try {
                 setupAudioEncoder(config)
+                // The encoder's orientation comes from the first camera frame, and onMetaData goes out once, at publish.
+                val encoderStarted = withTimeoutOrNull(ENCODER_START_WAIT_MS) {
+                    _state.first { it.videoWidth > 0 || !isSessionActive(session) }
+                }
+                if (!isSessionActive(session)) return@launch
+                if (encoderStarted == null) {
+                    // Without it the published size would be a guess the viewer keeps for the whole stream.
+                    handleStartFailure(session, "映像の準備ができませんでした", null)
+                    return@launch
+                }
                 val createdConnection = createConnection(config)
                 connection = createdConnection
                 announceEncoderSize(createdConnection, config.videoCodec)
@@ -961,6 +973,7 @@ class StreamingEngine {
         private const val NORMAL_PREVIEW_FPS_WHILE_ENCODING = 30
         private const val THERMAL_PREVIEW_FPS_WHILE_ENCODING = 15
         private const val KEY_FRAME_INTERVAL_SECONDS = 2
+        private const val ENCODER_START_WAIT_MS = 10_000L
         private const val THERMAL_RELEASE_HOLD_NS = 60_000_000_000L
         // Key frames are large; asking for them faster would add to the congestion that dropped the frame.
         private const val SYNC_FRAME_REQUEST_INTERVAL_NS = 1_000_000_000L
