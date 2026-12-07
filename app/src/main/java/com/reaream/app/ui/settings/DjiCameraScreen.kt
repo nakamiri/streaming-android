@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,7 +109,11 @@ fun DjiCameraScreen(
     DisposableEffect(Unit) { onDispose { onStopDiscovery() } }
 
     var ssid by rememberSaveable { mutableStateOf(dji.wifiSsid) }
-    var wifiPassword by remember { mutableStateOf(wifiPasswordFor(dji.wifiSsid)) }
+    var wifiPassword by remember { mutableStateOf(wifiPasswordFor(ssid)) }
+    // A network typed by hand brings its saved password, as a picked one does.
+    LaunchedEffect(ssid) {
+        wifiPasswordFor(ssid).takeIf { it.isNotEmpty() }?.let { wifiPassword = it }
+    }
     var joinedSsid by remember { mutableStateOf<String?>(null) }
     DisposableEffect(context) {
         val stop = watchJoinedWifiSsid(context) { joinedSsid = it }
@@ -229,7 +234,6 @@ fun DjiCameraScreen(
                 onSsidDone = commitSsid,
                 onPickSsid = {
                     ssid = it
-                    wifiPassword = wifiPasswordFor(it)
                     commitSsid()
                 },
                 onWifiPasswordChange = {

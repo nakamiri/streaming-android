@@ -80,7 +80,6 @@ class DjiCameraController(private val context: Context) {
     private var maxWriteSize = DEFAULT_ATT_MTU - 3
     private var findScan: ScanCallback? = null
 
-    private val scanStarts = ArrayDeque<Long>()
     private var mtuNegotiated = false
 
     private val ops = ArrayDeque<GattOp>()
@@ -98,7 +97,7 @@ class DjiCameraController(private val context: Context) {
         override fun onReceive(context: Context, intent: Intent) {
             val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
             if (state != BluetoothAdapter.STATE_TURNING_OFF && state != BluetoothAdapter.STATE_OFF) return
-            _discovering.value = false
+            stopDiscovery()
             if (session != null) onDisconnected(status = -1)
         }
     }
@@ -183,7 +182,7 @@ class DjiCameraController(private val context: Context) {
         val bluetooth = adapter ?: return fail("Bluetooth をオンにしてください。")
         val scanner = bluetooth.bluetoothLeScanner ?: return fail("Bluetooth をオンにしてください。")
         // Android drops the results of a sixth scan in 30 seconds without a word, so past that the camera is dialed blind.
-        if (!scanAllowed()) {
+        if (!scanAllowed(reserve = 0)) {
             Log.i(TAG, "Scan budget used up, connecting without scanning")
             connect(bluetooth.getRemoteDevice(address))
             return
@@ -194,10 +193,11 @@ class DjiCameraController(private val context: Context) {
         scanner.startScan(djiFilters(), scanSettings(), callback)
     }
 
-    private fun scanAllowed(): Boolean {
+    /** [reserve] scans are kept back, so that a start right after searching can still scan. */
+    private fun scanAllowed(reserve: Int = 1): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
         while (scanStarts.isNotEmpty() && now - scanStarts.first() > SCAN_WINDOW_MS) scanStarts.removeFirst()
-        return scanStarts.size < MAX_SCANS_PER_WINDOW
+        return scanStarts.size < MAX_SCANS_PER_WINDOW - reserve
     }
 
     private fun recordScan() {
@@ -513,8 +513,11 @@ class DjiCameraController(private val context: Context) {
         private const val BUSY_RETRY_MS = 50L
         private const val MAX_BUSY_RETRIES = 40
         private const val SCAN_WINDOW_MS = 30_000L
-        // Android allows 5; one is left for a start right after a search.
-        private const val MAX_SCANS_PER_WINDOW = 4
+        // Android drops the results of any further scan in the window.
+        private const val MAX_SCANS_PER_WINDOW = 5
+
+        // Android counts scans per app, across controllers; a new screen or view model must not forget them.
+        private val scanStarts = ArrayDeque<Long>()
 
         private fun djiFilters(): List<ScanFilter> = DjiModel.COMPANY_IDS.map {
             ScanFilter.Builder().setManufacturerData(it, byteArrayOf()).build()
