@@ -242,8 +242,15 @@ class StreamingEngine {
         applyThermalMitigation()
     }
 
+    /** Kept here, not read from the pipeline: the pipeline switches later, on its own thread. */
+    @Volatile private var externalVideoSource = false
+
     /** The capture limit only applies to the camera, so it is worked out again when the video source changes. */
-    fun onVideoSourceChanged() = applyThermalMitigation()
+    fun onVideoSourceChanged(external: Boolean) {
+        if (externalVideoSource == external) return
+        externalVideoSource = external
+        applyThermalMitigation()
+    }
 
     private fun applyThermalMitigation() {
         val enabled = thermalMitigationEnabled
@@ -256,14 +263,14 @@ class StreamingEngine {
             adaptiveBitrateKbps = currentAdaptiveBitrateKbps,
             thermalMitigationEnabled = enabled,
             thermalMitigationAutomatic = level != ThermalLevel.NORMAL,
-            captureFpsLimit = thermalCaptureFpsLimit(level, glPipeline.isExternalSourceMode, currentConfig?.fps ?: 0),
+            captureFpsLimit = thermalCaptureFpsLimit(level, externalVideoSource, currentConfig?.fps ?: 0),
         ) }
         Log.i(TAG, "Thermal mitigation ${if (enabled) "enabled" else "disabled"} (manual=$manualThermalMitigation level=$level)")
     }
 
     /** Only the camera can be slowed down: video received over RTMP arrives at the sender's rate. */
     private fun isCaptureFpsLimited(level: ThermalLevel): Boolean =
-        thermalCaptureFpsLimit(level, glPipeline.isExternalSourceMode, currentConfig?.fps ?: 0) > 0
+        thermalCaptureFpsLimit(level, externalVideoSource, currentConfig?.fps ?: 0) > 0
 
     private fun updateThermalLevel() {
         val status = deviceThermalStatus

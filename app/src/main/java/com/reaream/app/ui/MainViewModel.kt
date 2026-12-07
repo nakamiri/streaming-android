@@ -627,8 +627,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         streamingEngine.glPipeline.setExternalSourceMode(videoFromRtmp)
-        // Queued behind the mode change, which the pipeline applies on its own thread.
-        streamingEngine.glPipeline.glExecutor.execute { streamingEngine.onVideoSourceChanged() }
+        streamingEngine.onVideoSourceChanged(videoFromRtmp)
         val port = s.camera.rtmpReceivePort
         viewModelScope.launch(ingestDispatcher) {
             if (videoFromRtmp || audioFromRtmp) {

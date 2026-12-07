@@ -243,6 +243,7 @@ fun StreamScreen(
                 torchEnabled = torchEnabled,
                 zoomRatio = zoomRatio,
                 fps = liveCaptureFps(cameraStream.fps, streamState.captureFpsLimit),
+                fpsFixed = streamState.captureFpsLimit > 0,
                 resolution = cameraStream.resolution,
                 onCameraZoomRange = { min, max ->
                     minZoomRatio = min
@@ -921,6 +922,7 @@ fun CameraPreview(
     cameraEnabled: Boolean = true,
     zoomRatio: Float = 1.0f,
     fps: Int = 30,
+    fpsFixed: Boolean = false,
     resolution: Resolution = Resolution.HD_720,
     onCameraZoomRange: ((minZoom: Float, maxZoom: Float) -> Unit)? = null,
 ) {
@@ -932,6 +934,7 @@ fun CameraPreview(
         cameraEnabled = cameraEnabled,
         zoomRatio = zoomRatio,
         fps = fps,
+        fpsFixed = fpsFixed,
         resolution = resolution,
         onCameraZoomRange = onCameraZoomRange,
     )
@@ -976,6 +979,7 @@ fun CameraBinding(
     cameraEnabled: Boolean = true,
     zoomRatio: Float = 1.0f,
     fps: Int = 30,
+    fpsFixed: Boolean = false,
     resolution: Resolution = Resolution.HD_720,
     onCameraZoomRange: ((minZoom: Float, maxZoom: Float) -> Unit)? = null,
 ) {
@@ -1025,9 +1029,17 @@ fun CameraBinding(
     val frontCamera by rememberUpdatedState(useFrontCamera)
     // The binding may carry a limited frame rate itself, so lifting a limit sets the stream's own rate, not nothing.
     fun directFpsRange(limit: Int): Range<Int>? =
-        if (limit > 0) Range(limit, limit)
-        else engine.getCurrentConfig()?.let { findTargetFpsRange(cameraManager, frontCamera, it.fps) }
+        if (limit > 0) {
+            Range(limit, limit)
+        } else {
+            // A camera without the stream's rate (30 fps front camera, 60 fps stream) gets its widest range back.
+            // With the stream stopped there is nothing to restore: null removes what was set.
+            engine.getCurrentConfig()?.let {
+                findTargetFpsRange(cameraManager, frontCamera, it.fps) ?: widestFpsRange(cameraManager, frontCamera)
+            }
+        }
 
+    val boundFpsLimit by rememberUpdatedState(if (fpsFixed) fps else 0)
     DisposableEffect(lifecycleOwner, engine) {
         var live = engine.state.value.let { it.isStreaming || it.isConnecting }
         fun screenStarted() = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
@@ -1044,6 +1056,8 @@ fun CameraBinding(
             // A destroyed activity must not leave the camera running behind it.
             val destroyed = event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
             streamCameraLifecycle.update(screenStarted(), live && !destroyed)
+            // The binding going to the background may already carry a limit; lifting it must not look like no change.
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) backgroundFpsLimit = boundFpsLimit
             // Back on screen the camera is bound again with the limit, which the direct option would override.
             if (event == androidx.lifecycle.Lifecycle.Event.ON_START && backgroundFpsDirect) {
                 backgroundFpsLimit = 0
@@ -1065,7 +1079,7 @@ fun CameraBinding(
         }
     }
 
-    DisposableEffect(cameraSelector, fps, resolution, displayRotation, stabilizationMode, cameraEnabled) {
+    DisposableEffect(cameraSelector, fps, fpsFixed, resolution, displayRotation, stabilizationMode, cameraEnabled) {
         pendingCameraRelease?.cancel()
         pendingCameraRelease = null
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
@@ -1095,7 +1109,7 @@ fun CameraBinding(
                         )
                     )
                     .build()
-                val targetFpsRange = findTargetFpsRange(cameraManager, useFrontCamera, fps)
+                val targetFpsRange = findTargetFpsRange(cameraManager, useFrontCamera, fps, fixed = fpsFixed)
                 android.util.Log.i("CameraPreview", "Target fps range for $fps fps: $targetFpsRange")
                 val stabilizationSupport = getVideoStabilizationSupport(cameraManager, useFrontCamera)
                 val stabilizationRequest = resolveVideoStabilizationRequest(stabilizationMode, stabilizationSupport)
@@ -1174,7 +1188,8 @@ fun CameraBinding(
                 val camera = cameraInstance
                 pendingCameraRelease = lifecycleOwner.lifecycleScope.launch {
                     // Nothing rebinds the camera while this screen is away, so a thermal limit goes straight to it.
-                    var limit = engine.state.value.captureFpsLimit
+                    // Starts from what this binding carries, so a limit that changed before the screen left still counts.
+                    var limit = if (fpsFixed) fps else 0
                     var direct = false
                     try {
                         engine.state.first { state ->
@@ -1245,8 +1260,11 @@ private fun findTargetFpsRange(
     cameraManager: CameraManager?,
     useFrontCamera: Boolean,
     targetFps: Int,
+    fixed: Boolean = false,
 ): Range<Int>? {
-    if (cameraManager == null || targetFps <= 30) return null
+    // At 30 fps and below the camera may slow down for exposure. A thermal limit is [fixed]: it asks for exactly
+    // that rate, as the limit set directly on a bound camera does.
+    if (cameraManager == null || (targetFps <= 30 && !fixed)) return null
 
     return try {
         val desiredFacing = if (useFrontCamera) {
@@ -1275,6 +1293,17 @@ private fun findTargetFpsRange(
     } catch (_: Exception) {
         null
     }
+}
+
+/** The range that leaves the camera most room to slow down for exposure: highest upper bound, then lowest lower. */
+private fun widestFpsRange(cameraManager: CameraManager?, useFrontCamera: Boolean): Range<Int>? = try {
+    val facing = if (useFrontCamera) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+    cameraManager?.cameraIdList
+        ?.firstOrNull { cameraManager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == facing }
+        ?.let { cameraManager.getCameraCharacteristics(it).get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) }
+        ?.maxWithOrNull(compareBy<Range<Int>> { it.upper }.thenByDescending { it.lower })
+} catch (_: Exception) {
+    null
 }
 
 private fun findCameraPreviewRotation(

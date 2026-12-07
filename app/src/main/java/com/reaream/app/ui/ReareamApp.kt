@@ -74,6 +74,7 @@ fun ReareamApp(
             stabilizationMode = settings.camera.stabilizationMode,
             torchEnabled = torchEnabled,
             fps = liveCaptureFps(cameraStream.fps, streamState.captureFpsLimit),
+            fpsFixed = streamState.captureFpsLimit > 0,
             resolution = cameraStream.resolution,
         )
     }
