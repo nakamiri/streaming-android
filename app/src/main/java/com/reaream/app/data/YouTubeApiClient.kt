@@ -352,6 +352,16 @@ class YouTubeApiClient(
         execute(request)
     }
 
+    /** The broadcast's lifeCycleStatus, or null when YouTube no longer has it. */
+    suspend fun broadcastStatus(broadcastId: String): Result<String?> = apiCall {
+        val token = getToken()
+        val request = Request.Builder()
+            .url("$BASE_URL/liveBroadcasts?part=snippet,status&id=$broadcastId")
+            .addHeader("Authorization", "Bearer $token")
+            .build()
+        parseBroadcasts(execute(request)).firstOrNull()?.status
+    }
+
     /**
      * Get the bound stream's ingestion info for an existing broadcast.
      */

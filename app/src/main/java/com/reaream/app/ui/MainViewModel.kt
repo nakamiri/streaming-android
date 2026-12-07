@@ -324,7 +324,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             result.onSuccess { (broadcastId, ingestion) ->
                 Log.d(TAG, "YouTube setup success: broadcastId=$broadcastId, rtmpUrl=${ingestion.rtmpUrl}")
-                youtubeSession++
+                val previousBroadcastId = currentYoutubeBroadcastId
+                val previousLiveUrl = _youtubeLiveUrl.value
                 currentYoutubeBroadcastId = broadcastId
                 _youtubeLiveUrl.value = "https://youtube.com/watch?v=$broadcastId"
                 val oauthConfig = config.copy(
@@ -332,7 +333,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     streamKey = ingestion.streamKey,
                 )
                 try {
-                    startStreamingWithConfig(oauthConfig)
+                    if (startStreamingWithConfig(oauthConfig)) {
+                        // Only a start that went ahead outdates an end still in flight.
+                        youtubeSession++
+                    } else {
+                        // A paused session from before this start is still there to resume or end.
+                        currentYoutubeBroadcastId = previousBroadcastId
+                        _youtubeLiveUrl.value = previousLiveUrl
+                        // A broadcast made for this start would stay on the account unused.
+                        if (existingBroadcastId == null) {
+                            youtubeApiClient.deleteBroadcast(broadcastId)
+                                .onFailure { Log.w(TAG, "Unused broadcast $broadcastId left: ${it.message}") }
+                            youtubeApiClient.deleteStream(ingestion.streamId)
+                                .onFailure { Log.w(TAG, "Unused stream left: ${it.message}") }
+                        }
+                    }
                 } finally {
                     _startPending.value = false
                 }
@@ -356,7 +371,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startStreamingWithConfig(config: StreamConfig) {
+    /** False when the start was refused before the engine was asked to connect. */
+    private fun startStreamingWithConfig(config: StreamConfig): Boolean {
         // Clear any stale YouTube broadcast ID when starting a non-OAuth stream,
         // to avoid the stop confirmation dialog appearing for unrelated sessions.
         if (config.authType != AuthType.YOUTUBE_OAUTH) {
@@ -367,7 +383,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         config.startValidationError()?.let { error ->
             Log.w(TAG, "Start refused: $error")
             streamingEngine.showError(error)
-            return
+            return false
         }
 
         val context = getApplication<Application>()
@@ -388,13 +404,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!audioCapture.start(context)) {
             Log.w(TAG, "Start refused: audio input did not start (mode=${audioCapture.inputMode})")
             streamingEngine.showError("音声入力の初期化に失敗したため、配信を開始できません。")
-            return
+            return false
         }
 
         if (!startStreamingService(context)) {
             audioCapture.stop()
             streamingEngine.showError("アプリがバックグラウンドに移ったため、配信を開始できませんでした。アプリを開いた状態で、もう一度配信を開始してください。")
-            return
+            return false
         }
         streamingResourcesActive = true
         lastNotificationText = null
@@ -404,6 +420,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Start streaming
         streamingEngine.startStreaming(config)
+        return true
     }
 
     private fun stopStreaming(endBroadcast: Boolean) {
@@ -416,6 +433,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (broadcastId != null) {
             if (endBroadcast) {
                 val session = youtubeSession
+                val account = youtubeAuthManager.account.value
                 viewModelScope.launch {
                     val result = youtubeApiClient.transitionBroadcast(broadcastId, "complete")
                     // A start made while this call was in flight keeps its id and URL.
@@ -424,10 +442,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         currentYoutubeBroadcastId = null
                         _youtubeLiveUrl.value = null
                     }.onFailure { error ->
-                        // The id stays, so the picker and the broadcast list can still end it.
                         Log.w(TAG, "Ending broadcast $broadcastId failed: ${error.message}")
-                        _youtubeSetupError.value = "YouTube の配信枠を終了できませんでした。枠は終了されずに残っています。" +
-                            "Settings > YouTube 配信枠から終了してください。（${error.message}）"
+                        val looked = youtubeApiClient.broadcastStatus(broadcastId)
+                        if (youtubeSession != session) return@launch
+                        // Another account does not see the broadcast at all, which would read as deleted.
+                        val status = if (youtubeAuthManager.account.value == account) looked
+                            else Result.failure(IllegalStateException("account switched"))
+                        val message = endFailureMessage(status, error)
+                        if (message == null) {
+                            currentYoutubeBroadcastId = null
+                            _youtubeLiveUrl.value = null
+                        } else {
+                            // The id stays, so the picker and the broadcast list can still act on it.
+                            _youtubeSetupError.value = message
+                        }
                     }
                 }
             }
@@ -910,6 +938,23 @@ internal fun audioModeAfterVideoSourceChange(
 /** The Twitch channel whose chat a live stream shows, or null for none. */
 internal fun twitchChatChannel(chat: ChatSettings): String? =
     chat.twitchChannelName.trim().takeIf { chat.enabled && it.isNotEmpty() }
+
+/**
+ * What to tell the user when ending a broadcast failed, given its status looked up afterwards;
+ * null when it has ended anyway (or is gone), so there is nothing left to do.
+ */
+internal fun endFailureMessage(status: Result<String?>, error: Throwable): String? {
+    val lifeCycle = status.getOrElse {
+        return "YouTube の配信枠を終了できませんでした。Settings > YouTube 配信枠で状態を確認してください。（${error.message}）"
+    }
+    return when (lifeCycle) {
+        null, "complete", "revoked" -> null
+        "live", "liveStarting" -> "YouTube の配信枠を終了できませんでした。枠は終了されずに残っています。" +
+            "Settings > YouTube 配信枠から終了してください。（${error.message}）"
+        else -> "YouTube の配信枠はライブ配信中になっていないため、終了できませんでした。" +
+            "不要なら Settings > YouTube 配信枠から削除してください。"
+    }
+}
 
 /** Selected index after removing [deletedIndex], so the selection stays on the same stream. */
 internal fun selectedIndexAfterDelete(selectedIndex: Int, deletedIndex: Int, remainingCount: Int): Int {
