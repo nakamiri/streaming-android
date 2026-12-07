@@ -10,16 +10,22 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.reaream.app.data.SettingsRepository
 import com.reaream.app.data.model.AppSettings
+import com.reaream.app.data.model.AudioInputMode
+import com.reaream.app.data.model.AudioSettings
+import com.reaream.app.data.model.StreamConfig
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
+import io.mockk.spyk
 import io.mockk.unmockkAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -85,6 +91,30 @@ class MainViewModelTest {
 
         assertEquals(listOf(uri), first.received)
         assertEquals(emptyList<Uri>(), second.received)
+    }
+
+    @Test
+    fun `a foreground service refused in the background stops the start with an error`() {
+        val backgroundApp = spyk(app)
+        every { backgroundApp.startForegroundService(any()) } throws IllegalStateException("not allowed")
+        viewModel.viewModelScope.cancel()
+        runBlocking {
+            SettingsRepository(app).update {
+                AppSettings(
+                    streams = listOf(StreamConfig(url = "rtmp://example.invalid/live", streamKey = "dummy")),
+                    audio = AudioSettings(inputMode = AudioInputMode.TEST_TONE),
+                )
+            }
+        }
+        viewModel = MainViewModel(backgroundApp)
+        await { viewModel.settings.value.audio.inputMode == AudioInputMode.TEST_TONE }
+
+        viewModel.toggleStreaming()
+        pause()
+
+        val state = viewModel.streamState.value
+        assertFalse(state.isConnecting || state.isStreaming)
+        assertNotNull(state.error)
     }
 
     private class Collector(val received: MutableList<Uri>, val stop: () -> Unit)

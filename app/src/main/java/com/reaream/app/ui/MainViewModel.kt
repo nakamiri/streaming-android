@@ -391,7 +391,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        startStreamingService(context)
+        if (!startStreamingService(context)) {
+            audioCapture.stop()
+            streamingEngine.showError("アプリがバックグラウンドに移ったため、配信を開始できませんでした。アプリを開いた状態で、もう一度配信を開始してください。")
+            return
+        }
         streamingResourcesActive = true
         lastNotificationText = null
 
@@ -451,11 +455,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startStreamingService(context: Application) {
+    /** False when the system refuses the service. */
+    private fun startStreamingService(context: Application): Boolean {
         val intent = Intent(context, StreamingService::class.java).apply {
             action = StreamingService.ACTION_START
         }
-        context.startForegroundService(intent)
+        return try {
+            context.startForegroundService(intent)
+            true
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException (Android 12+): the app went to the background during setup.
+            Log.w(TAG, "Start refused: foreground service not allowed", e)
+            false
+        }
     }
 
     private fun stopStreamingResources(context: Application = getApplication()) {
