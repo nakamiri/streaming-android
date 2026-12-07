@@ -3,9 +3,11 @@ package com.reaream.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reaream.app.data.model.StreamConfig
+import com.reaream.app.data.model.AuthType
 import com.reaream.app.data.model.VideoSourceMode
 import com.reaream.app.ui.settings.*
 import com.reaream.app.ui.stream.CameraBinding
@@ -37,7 +39,8 @@ fun ReareamApp(
     val youtubeAccount by viewModel.youtubeAuthManager.account.collectAsStateWithLifecycle()
 
     // A new sign-in has no channel name yet; every screen shows the one fetched here.
-    LaunchedEffect(youtubeAccount) {
+    val youtubeSignInCount by viewModel.youtubeAuthManager.signInCount.collectAsStateWithLifecycle()
+    LaunchedEffect(youtubeAccount, youtubeSignInCount) {
         if (youtubeAccount?.channelName?.isBlank() == true) viewModel.youtubeApiClient.refreshSignedInChannel()
     }
 
@@ -49,9 +52,12 @@ fun ReareamApp(
     // The stream screen binds the camera. Switching the video source back to the camera in Settings while live
     // would leave the stream without a picture until that screen returns, so the camera is bound from here.
     val live = streamState.isStreaming || streamState.isConnecting
+    val startPending by viewModel.startPending.collectAsStateWithLifecycle()
+    // Ending a YouTube broadcast needs the account that started it.
+    val youtubeAccountLocked = (live || startPending) && settings.currentStream.authType == AuthType.YOUTUBE_OAUTH
     val cameraIsSource = settings.camera.videoSource != VideoSourceMode.RTMP_RECEIVE
-    var cameraSwitchedOnInSettings by remember { mutableStateOf(false) }
-    var lastCameraIsSource by remember { mutableStateOf(cameraIsSource) }
+    var cameraSwitchedOnInSettings by rememberSaveable { mutableStateOf(false) }
+    var lastCameraIsSource by rememberSaveable { mutableStateOf(cameraIsSource) }
     LaunchedEffect(cameraIsSource, live, currentScreen is Screen.Stream) {
         if (currentScreen is Screen.Stream || !live) {
             cameraSwitchedOnInSettings = false
@@ -131,6 +137,7 @@ fun ReareamApp(
                 onSelectStream = viewModel::selectStream,
                 onDeleteStream = viewModel::deleteStream,
                 youtubeAccount = youtubeAccount,
+                isLive = live || startPending,
             )
 
             is Screen.StreamEdit -> StreamEditScreen(
@@ -141,8 +148,8 @@ fun ReareamApp(
                 onSave = viewModel::updateStream,
                 youtubeAuthManager = viewModel.youtubeAuthManager,
                 youtubeAccount = youtubeAccount,
+                accountLocked = youtubeAccountLocked,
                 oauthCallback = viewModel.oauthCallback,
-                onSignOutYouTube = viewModel::signOutYouTube,
             )
 
             is Screen.CameraSettings -> CameraSettingsScreen(
@@ -185,6 +192,7 @@ fun ReareamApp(
                 youtubeAuthManager = viewModel.youtubeAuthManager,
                 youtubeApiClient = viewModel.youtubeApiClient,
                 youtubeAccount = youtubeAccount,
+                accountLocked = youtubeAccountLocked,
                 oauthCallback = viewModel.oauthCallback,
             )
         }

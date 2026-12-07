@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaType
+import com.reaream.app.data.model.StreamConfig
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -12,6 +13,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 /** The broadcast saved with a stream, or null once YouTube no longer lists it as live or upcoming. */
 fun savedBroadcastIdIfListed(savedId: String, listed: List<YouTubeApiClient.BroadcastInfo>): String? =
     savedId.takeIf { id -> id.isNotBlank() && listed.any { it.id == id } }
+
+/** The broadcast exists but cannot take a stream from this app: it has no stream bound, or that stream is gone. */
+class BroadcastNotUsableException(message: String) : Exception(message)
+
+/** [streams] with the saved broadcast [broadcastId] removed from every stream that names it. */
+fun withoutSavedBroadcast(streams: List<StreamConfig>, broadcastId: String): List<StreamConfig> =
+    streams.map { if (broadcastId.isNotBlank() && it.youtubeBroadcastId == broadcastId) it.copy(youtubeBroadcastId = "") else it }
 
 class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
 
@@ -190,11 +198,11 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
             .addHeader("Authorization", "Bearer $token")
             .build()
         val bcBody = execute(bcRequest)
-        val bcItems = bcBody.jsonObject["items"]?.jsonArray
-            ?: throw Exception("Broadcast not found: $broadcastId")
-        val boundStreamId = bcItems[0].jsonObject["contentDetails"]!!
+        val broadcast = bcBody.jsonObject["items"]?.jsonArray?.firstOrNull()
+            ?: throw BroadcastNotUsableException("Broadcast not found: $broadcastId")
+        val boundStreamId = broadcast.jsonObject["contentDetails"]!!
             .jsonObject["boundStreamId"]?.jsonPrimitive?.content
-            ?: throw Exception("No stream bound to broadcast")
+            ?: throw BroadcastNotUsableException("No stream bound to broadcast")
 
         // Get stream ingestion info
         val stRequest = Request.Builder()
@@ -202,9 +210,9 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
             .addHeader("Authorization", "Bearer $token")
             .build()
         val stBody = execute(stRequest)
-        val stItems = stBody.jsonObject["items"]?.jsonArray
-            ?: throw Exception("Stream not found: $boundStreamId")
-        val cdn = stItems[0].jsonObject["cdn"]!!.jsonObject
+        val stream = stBody.jsonObject["items"]?.jsonArray?.firstOrNull()
+            ?: throw BroadcastNotUsableException("Stream not found: $boundStreamId")
+        val cdn = stream.jsonObject["cdn"]!!.jsonObject
         val ingestion = cdn["ingestionInfo"]!!.jsonObject
 
         StreamIngestion(

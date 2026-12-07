@@ -430,6 +430,7 @@ fun StreamScreen(
             BroadcastPickerDialog(
                 isLoading = broadcastPicker.isLoading,
                 broadcasts = broadcastPicker.broadcasts,
+                notice = broadcastPicker.notice,
                 onSelect = { onSelectBroadcast?.invoke(it) },
                 onDismiss = { onDismissBroadcastPicker?.invoke() },
             )
@@ -468,6 +469,7 @@ private fun StopConfirmDialog(
 private fun BroadcastPickerDialog(
     isLoading: Boolean,
     broadcasts: List<com.reaream.app.data.YouTubeApiClient.BroadcastInfo>,
+    notice: String?,
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -484,6 +486,7 @@ private fun BroadcastPickerDialog(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    notice?.let { Text(it, fontSize = 13.sp, color = Color(0xFFFF6B6B)) }
                     // Existing broadcasts
                     broadcasts.forEach { broadcast ->
                         val statusLabel = when (broadcast.status) {

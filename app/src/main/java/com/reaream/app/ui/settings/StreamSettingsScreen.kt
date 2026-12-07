@@ -26,6 +26,7 @@ fun StreamSettingsScreen(
     onSelectStream: (Int) -> Unit,
     onDeleteStream: (Int) -> Unit,
     youtubeAccount: YouTubeAccount? = null,
+    isLive: Boolean = false,
 ) {
     Scaffold(
         topBar = {
@@ -52,7 +53,18 @@ fun StreamSettingsScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState()),
         ) {
+            if (isLive) {
+                Text(
+                    text = "配信中は、配信しているストリームの切り替えと削除はできません。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             settings.streams.forEachIndexed { index, stream ->
+                val isSelected = index == settings.selectedStreamIndex
+                val canSelect = !isLive || isSelected
+                val canDelete = settings.streams.size > 1 && !(isLive && isSelected)
                 ListItem(
                     headlineContent = { Text(stream.name) },
                     supportingContent = {
@@ -65,8 +77,9 @@ fun StreamSettingsScreen(
                     },
                     leadingContent = {
                         RadioButton(
-                            selected = index == settings.selectedStreamIndex,
+                            selected = isSelected,
                             onClick = { onSelectStream(index) },
+                            enabled = canSelect,
                         )
                     },
                     trailingContent = {
@@ -76,12 +89,12 @@ fun StreamSettingsScreen(
                             }
                             IconButton(
                                 onClick = { deleteTargetIndex = index },
-                                enabled = settings.streams.size > 1,
+                                enabled = canDelete,
                             ) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = "Delete",
-                                    tint = if (settings.streams.size > 1)
+                                    tint = if (canDelete)
                                         MaterialTheme.colorScheme.error
                                     else
                                         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
@@ -89,7 +102,7 @@ fun StreamSettingsScreen(
                             }
                         }
                     },
-                    modifier = Modifier.clickable { onSelectStream(index) },
+                    modifier = Modifier.clickable(enabled = canSelect) { onSelectStream(index) },
                 )
             }
         }
