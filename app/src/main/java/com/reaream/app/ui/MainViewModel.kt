@@ -65,7 +65,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val youtubeApiClient = YouTubeApiClient(youtubeAuthManager)
 
     // YouTube broadcast ID for the current session (to end broadcast on stop)
-    private var currentYoutubeBroadcastId: String? = null
+    private val _youtubeBroadcastId = MutableStateFlow<String?>(null)
+    val youtubeBroadcastId: StateFlow<String?> = _youtubeBroadcastId.asStateFlow()
+    private var currentYoutubeBroadcastId: String?
+        get() = _youtubeBroadcastId.value
+        set(value) { _youtubeBroadcastId.value = value }
     private var streamingResourcesActive = false
     private var lastObservedSelectedStreamConfig: StreamConfig? = null
 
@@ -296,11 +300,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _youtubeSetupError.value = null
             Log.d(TAG, "Starting YouTube OAuth streaming, existingBroadcast=$existingBroadcastId")
 
-            val resolutionStr = when (config.resolution) {
-                Resolution.HD_720 -> "720p"
-                Resolution.HD_1080 -> "1080p"
-                Resolution.UHD_4K -> "2160p"
-            }
+            val resolutionStr = com.reaream.app.data.youtubeResolution(config.resolution)
 
             val title = config.youtubeBroadcastTitle.ifBlank { "Live Stream" }
 
@@ -418,6 +418,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // If not ending, keep broadcastId so user can reconnect via the picker
         }
 
+    }
+
+    /** The broadcast list ended [broadcastId]: a paused session on it has nothing left to end or resume. */
+    fun onBroadcastEndedFromList(broadcastId: String) {
+        if (currentYoutubeBroadcastId == broadcastId) {
+            currentYoutubeBroadcastId = null
+            _youtubeLiveUrl.value = null
+        }
+    }
+
+    /** The broadcast list deleted [broadcastId]: streams that saved it would fail on every start. */
+    fun onBroadcastDeletedFromList(broadcastId: String) {
+        onBroadcastEndedFromList(broadcastId)
+        viewModelScope.launch {
+            settingsRepo.update { it.copy(streams = withoutSavedBroadcast(it.streams, broadcastId)) }
+        }
     }
 
     private fun startStreamingService(context: Application) {
@@ -836,6 +852,7 @@ sealed class Screen {
     data class StreamEdit(val index: Int) : Screen()
     data object StreamWizard : Screen()
     data object WidgetSettings : Screen()
+    data object YouTubeBroadcasts : Screen()
 }
 
 /**

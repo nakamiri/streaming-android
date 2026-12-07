@@ -490,11 +490,7 @@ internal fun BroadcastPickerDialog(
                     notice?.let { Text(it, fontSize = 13.sp, color = Color(0xFFFF6B6B)) }
                     // Existing broadcasts
                     broadcasts.forEach { broadcast ->
-                        val statusLabel = when (broadcast.status) {
-                            "live" -> "LIVE"
-                            "ready" -> "配信準備完了"
-                            else -> broadcast.status
-                        }
+                        val statusLabel = com.reaream.app.data.broadcastStatusLabel(broadcast.status)
                         val statusColor = if (broadcast.status == "live") Color(0xFFFF4444) else Color.Gray
                         androidx.compose.material3.OutlinedCard(
                             onClick = { onSelect(broadcast.id) },

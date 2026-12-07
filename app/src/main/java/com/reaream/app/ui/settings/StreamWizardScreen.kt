@@ -953,7 +953,7 @@ private fun BroadcastStep(
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                                 Text(
-                                    listOfNotNull(broadcast.status, broadcast.privacyLabel).joinToString(" · "),
+                                    listOfNotNull(com.reaream.app.data.broadcastStatusLabel(broadcast.status), broadcast.privacyLabel).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

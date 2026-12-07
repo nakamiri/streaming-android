@@ -48,6 +48,12 @@ fun SettingsScreen(
                     subtitle = "Configure stream destinations",
                     onClick = { onNavigate(Screen.StreamSettings) },
                 )
+                SettingsItem(
+                    icon = Icons.Filled.LiveTv,
+                    title = "YouTube 配信枠",
+                    subtitle = "配信中・配信予定・終了済みの確認と操作",
+                    onClick = { onNavigate(Screen.YouTubeBroadcasts) },
+                )
             }
 
             SettingsSection("Media") {
