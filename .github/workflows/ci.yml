@@ -50,7 +50,8 @@ jobs:
             exit 0
           fi
           # The pull_request checkout is the merge commit, whose first parent is the base branch.
-          files=$(git diff --name-only HEAD^1 HEAD)
+          # Both sides of a move, and names as they are, so that every path meets the patterns below.
+          files=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD)
           printf '%s\n' "$files"
           unit=false; lint=false; device=false
           while IFS= read -r f; do
@@ -197,7 +198,8 @@ jobs:
           profile: pixel_7
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: ./gradlew connectedDebugAndroidTest
+          # Cleared app data between tests here only: on a developer's phone it would wipe their saved settings.
+          script: ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true
 
       - name: Upload instrumented test results
         if: always()
