@@ -195,6 +195,14 @@ Streams 一覧から OAuth ストリームを編集 (Edit アイコン) する�
 - 「切り替え」ボタン → `launchAuthFlow()` → Chrome Custom Tab でアカウントを選んで再認証。認証が成功するまで今のアカウントは連携したまま（ブラウザでキャンセルしても未連携にならない）。切り替えはアカウント連携したすべてのストリームに効く。アカウント連携したストリームを配信しているあいだは切り替えできない（配信枠の終了に、開始したアカウントが要る）
 - 「YouTube 接続方法」でストリームキー方式に切り替えられる（連携に戻すにはウィザードで作り直す）
 
+#### 配信枠の一覧（Settings > YouTube 配信枠）
+
+ログイン中のアカウントの配信枠を「ライブ配信中」「配信予定」「終了済み」に分けて出す。終了済みは 20 件ずつで、「さらに読み込む」で続きを取る。自動では読み直さない（API の割り当てを使うため）。右上のボタンで読み直す。
+- 各行の︙メニュー: 視聴 URL のコピー、公開設定の変更、配信を終了（ライブ配信中とテスト中の枠だけ）、削除
+- 終了・削除・「公開」への変更は確認ダイアログで枠のタイトルを出す。削除は元に戻せず、アーカイブ動画も消えることがある
+- アプリが配信している枠と、Go Live から配信開始までのあいだは、終了と削除を押せない。「一時停止」で止めた枠は終了・削除できる。終了・削除するとアプリはその枠を忘れ、削除した枠を保存しているストリームからはその指定を外す
+- 公開設定の変更は `liveBroadcasts.update`（`part=status`）で `privacyStatus` だけを送る。ほかの項目は YouTube 側で保たれる
+
 #### アダプティブ品質
 
 `StreamEditScreen` の「アダプティブ品質」スイッチで有効化。
@@ -207,6 +215,7 @@ GOOD が 10 秒続くと 1.5 倍に上げ、設定ビットレートに達した
 - `YouTubeApiClient.kt` — YouTube Live Streaming API クライアント
 - `OAuthRedirectActivity.kt` — ブラウザリダイレクト受信
 - `StreamWizardScreen.kt` — ウィザード UI（認証/配信枠設定ステップ）
+- `YouTubeBroadcastsScreen.kt` / `BroadcastList.kt` — 配信枠の一覧画面と、その一覧・操作の状態
 - `StreamEditScreen.kt` — ストリーム編集（YouTube アカウント切り替え、アダプティブ品質スイッチ）
 - `StreamConfig.kt` — `AuthType.YOUTUBE_OAUTH` / `YouTubePrivacy` enum
 - `StreamingEngine.kt` — アダプティブ品質制御、`applyRequestedVideoBitrate()`、`resolveRequestedVideoBitrateKbps()`

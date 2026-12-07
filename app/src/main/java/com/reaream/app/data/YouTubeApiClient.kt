@@ -1,6 +1,7 @@
 package com.reaream.app.data
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -20,14 +21,46 @@ internal fun parseBroadcasts(body: JsonElement): List<YouTubeApiClient.Broadcast
     val items = body.jsonObject["items"]?.jsonArray ?: return emptyList()
     return items.map { item ->
         val obj = item.jsonObject
+        val snippet = obj["snippet"]!!.jsonObject
         val status = obj["status"]!!.jsonObject
+        fun time(name: String) = snippet[name]?.jsonPrimitive?.contentOrNull.orEmpty()
         YouTubeApiClient.BroadcastInfo(
             id = obj["id"]!!.jsonPrimitive.content,
-            title = obj["snippet"]!!.jsonObject["title"]!!.jsonPrimitive.content,
+            title = snippet["title"]!!.jsonPrimitive.content,
             status = status["lifeCycleStatus"]!!.jsonPrimitive.content,
             privacy = status["privacyStatus"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            scheduledStart = time("scheduledStartTime"),
+            actualStart = time("actualStartTime"),
+            actualEnd = time("actualEndTime"),
         )
     }
+}
+
+/** One page of a liveBroadcasts.list response. */
+internal fun parseBroadcastPage(body: JsonElement) = YouTubeApiClient.BroadcastPage(
+    broadcasts = parseBroadcasts(body),
+    nextPageToken = body.jsonObject["nextPageToken"]?.jsonPrimitive?.contentOrNull,
+)
+
+/** A broadcast's lifeCycleStatus in the words the app shows; a value the app does not know is shown as sent. */
+fun broadcastStatusLabel(status: String): String = when (status) {
+    "live" -> "LIVE"
+    "ready" -> "配信準備完了"
+    "created" -> "設定未完了"
+    "testing", "testStarting" -> "テスト中"
+    "liveStarting" -> "開始処理中"
+    "complete" -> "終了"
+    "revoked" -> "取り消し"
+    else -> status
+}
+
+/** What the broadcast list screen needs from YouTube. */
+interface BroadcastsApi {
+    /** [broadcastStatus] is "active", "upcoming" or "completed". */
+    suspend fun listBroadcastPage(broadcastStatus: String, pageToken: String? = null): Result<YouTubeApiClient.BroadcastPage>
+    suspend fun transitionBroadcast(broadcastId: String, status: String): Result<Unit>
+    suspend fun deleteBroadcast(broadcastId: String): Result<Unit>
+    suspend fun setBroadcastPrivacy(broadcastId: String, privacy: YouTubePrivacy): Result<Unit>
 }
 
 /** The broadcast exists but cannot take a stream from this app: it has no stream bound, or that stream is gone. */
@@ -37,11 +70,12 @@ class BroadcastNotUsableException(message: String) : Exception(message)
 fun withoutSavedBroadcast(streams: List<StreamConfig>, broadcastId: String): List<StreamConfig> =
     streams.map { if (broadcastId.isNotBlank() && it.youtubeBroadcastId == broadcastId) it.copy(youtubeBroadcastId = "") else it }
 
-class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
+class YouTubeApiClient(private val authManager: YouTubeAuthManager) : BroadcastsApi {
 
     companion object {
         private const val TAG = "YouTubeApi"
         private const val BASE_URL = "https://www.googleapis.com/youtube/v3"
+        private const val MAX_LIST_PAGES = 10
     }
 
     private val httpClient = OkHttpClient()
@@ -60,11 +94,17 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
         val status: String,
         /** "public", "unlisted" or "private"; empty when YouTube did not say. */
         val privacy: String = "",
+        /** RFC 3339 times, empty when YouTube did not send them. */
+        val scheduledStart: String = "",
+        val actualStart: String = "",
+        val actualEnd: String = "",
     ) {
         /** Who can watch, in the words the stream settings use. */
         val privacyLabel: String?
             get() = YouTubePrivacy.entries.firstOrNull { it.apiValue == privacy }?.displayName ?: privacy.ifBlank { null }
     }
+
+    data class BroadcastPage(val broadcasts: List<BroadcastInfo>, val nextPageToken: String?)
 
     data class StreamIngestion(
         val rtmpUrl: String,
@@ -102,15 +142,57 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
     /**
      * List broadcasts by status. Valid statuses: "active", "upcoming", "completed", "all".
      */
-    suspend fun listBroadcasts(broadcastStatus: String = "upcoming"): Result<List<BroadcastInfo>> = apiCall {
+    suspend fun listBroadcasts(broadcastStatus: String = "upcoming"): Result<List<BroadcastInfo>> {
+        // Every page, so a broadcast made in the list screen shows in the picker however many there are.
+        val all = mutableListOf<BroadcastInfo>()
+        var token: String? = null
+        repeat(MAX_LIST_PAGES) {
+            val page = listBroadcastPage(broadcastStatus, token).getOrElse {
+                // Pages already read are still worth showing; only a failed first page is a failure.
+                return if (all.isEmpty()) Result.failure(it) else Result.success(all)
+            }
+            all += page.broadcasts
+            token = page.nextPageToken ?: return Result.success(all)
+        }
+        return Result.success(all)
+    }
+
+    override suspend fun listBroadcastPage(broadcastStatus: String, pageToken: String?): Result<BroadcastPage> = apiCall {
         val token = getToken()
+        val page = pageToken?.let { "&pageToken=${java.net.URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
         val request = Request.Builder()
-            .url("$BASE_URL/liveBroadcasts?part=snippet,status&broadcastStatus=$broadcastStatus&maxResults=20")
+            .url("$BASE_URL/liveBroadcasts?part=snippet,status&broadcastStatus=$broadcastStatus&maxResults=20$page")
             .addHeader("Authorization", "Bearer $token")
             .build()
 
-        val body = execute(request)
-        parseBroadcasts(body)
+        parseBroadcastPage(execute(request))
+    }
+
+    override suspend fun deleteBroadcast(broadcastId: String): Result<Unit> = apiCall {
+        val token = getToken()
+        val request = Request.Builder()
+            .url("$BASE_URL/liveBroadcasts?id=$broadcastId")
+            .addHeader("Authorization", "Bearer $token")
+            .delete()
+            .build()
+
+        executeWithoutBody(request)
+    }
+
+    /** Only the privacy status is sent: YouTube keeps the rest of the status part as it is. */
+    override suspend fun setBroadcastPrivacy(broadcastId: String, privacy: YouTubePrivacy): Result<Unit> = apiCall {
+        val token = getToken()
+        val body = buildJsonObject {
+            put("id", broadcastId)
+            putJsonObject("status") { put("privacyStatus", privacy.apiValue) }
+        }
+        val request = Request.Builder()
+            .url("$BASE_URL/liveBroadcasts?part=status")
+            .addHeader("Authorization", "Bearer $token")
+            .put(body.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        execute(request)
     }
 
     suspend fun createBroadcast(
@@ -188,7 +270,7 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
         execute(request)
     }
 
-    suspend fun transitionBroadcast(broadcastId: String, status: String): Result<Unit> = apiCall {
+    override suspend fun transitionBroadcast(broadcastId: String, status: String): Result<Unit> = apiCall {
         val token = getToken()
         val request = Request.Builder()
             .url("$BASE_URL/liveBroadcasts/transition?broadcastStatus=$status&id=$broadcastId&part=status")
@@ -288,6 +370,17 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
         json.parseToJsonElement(responseBody)
     }
 
+    /** For calls that answer 204 with nothing to parse. */
+    private suspend fun executeWithoutBody(request: Request): Unit = withContext(Dispatchers.IO) {
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val responseBody = response.body?.string().orEmpty()
+                Log.e(TAG, "API error ${response.code}: $responseBody")
+                throw Exception("YouTube API error ${response.code}: ${parseErrorMessage(responseBody)}")
+            }
+        }
+    }
+
     private fun parseErrorMessage(body: String): String {
         return try {
             val obj = json.parseToJsonElement(body).jsonObject
@@ -301,6 +394,9 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) {
     private suspend inline fun <T> apiCall(crossinline block: suspend () -> T): Result<T> {
         return try {
             Result.success(block())
+        } catch (e: CancellationException) {
+            // A cancelled caller must stay cancelled: as a failure it would read as "YouTube refused".
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "API call failed", e)
             Result.failure(e)

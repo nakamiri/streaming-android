@@ -52,6 +52,10 @@ fun ReareamApp(
     // would leave the stream without a picture until that screen returns, so the camera is bound from here.
     val live = streamState.isStreaming || streamState.isConnecting
     val startPending by viewModel.startPending.collectAsStateWithLifecycle()
+    val youtubeBroadcastId by viewModel.youtubeBroadcastId.collectAsStateWithLifecycle()
+    // Kept across visits so an operation still running after leaving the screen is known on return.
+    // Every sign-in may be another account; the channel name filled in after one is not a new account.
+    val broadcastList = remember(youtubeAccount == null, youtubeSignInCount) { BroadcastList(viewModel.youtubeApiClient) }
     // Ending a YouTube broadcast needs the account that started it.
     val youtubeAccountLocked = startPending || (live && youtubeLiveUrl != null)
     val cameraIsSource = settings.camera.videoSource != VideoSourceMode.RTMP_RECEIVE
@@ -128,6 +132,17 @@ fun ReareamApp(
             is Screen.Settings -> SettingsScreen(
                 onNavigate = viewModel::navigate,
                 onBack = viewModel::navigateBack,
+            )
+
+            is Screen.YouTubeBroadcasts -> YouTubeBroadcastsScreen(
+                list = broadcastList,
+                account = youtubeAccount,
+                // A paused broadcast can be ended or deleted from the list; one being streamed to cannot.
+                inUseBroadcastId = youtubeBroadcastId.takeIf { live },
+                startPending = startPending,
+                onBack = viewModel::navigateBack,
+                onBroadcastEnded = viewModel::onBroadcastEndedFromList,
+                onBroadcastDeleted = viewModel::onBroadcastDeletedFromList,
             )
 
             is Screen.StreamSettings -> StreamSettingsScreen(
