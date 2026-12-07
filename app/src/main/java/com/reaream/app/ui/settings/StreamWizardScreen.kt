@@ -85,6 +85,7 @@ fun StreamWizardScreen(
     youtubeAuthManager: YouTubeAuthManager? = null,
     youtubeApiClient: YouTubeApiClient? = null,
     youtubeAccount: YouTubeAccount? = null,
+    accountLocked: Boolean = false,
     oauthCallback: kotlinx.coroutines.flow.SharedFlow<Uri>? = null,
 ) {
     var step by remember { mutableIntStateOf(0) }
@@ -318,6 +319,7 @@ fun StreamWizardScreen(
                                 channelName = youtubeAccount?.channelName.orEmpty(),
                                 authError = authError,
                                 isAuthenticating = isAuthenticating,
+                                accountLocked = accountLocked,
                                 onSignIn = {
                                     activity?.let { youtubeAuthManager?.launchAuthFlow(it) }
                                 },
@@ -752,6 +754,7 @@ private fun YouTubeAuthStep(
     isAuthenticating: Boolean,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
+    accountLocked: Boolean = false,
 ) {
     Column(
         modifier = Modifier
@@ -805,7 +808,7 @@ private fun YouTubeAuthStep(
                             )
                         }
                     }
-                    TextButton(onClick = onSignOut) {
+                    TextButton(onClick = onSignOut, enabled = !accountLocked) {
                         Text("アカウント切替")
                     }
                 }
@@ -950,7 +953,7 @@ private fun BroadcastStep(
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                                 Text(
-                                    broadcast.status,
+                                    listOfNotNull(broadcast.status, broadcast.privacyLabel).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

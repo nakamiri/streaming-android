@@ -22,14 +22,33 @@ import okhttp3.Request
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** Opens a store; if that fails, clears it with [reset] and opens it again. */
-internal fun <T> openOrReset(open: () -> T, reset: () -> Unit): T =
+/**
+ * Opens a store. A store that can never be decrypted again is cleared with [reset] and opened empty; any other
+ * failure (a busy keystore, a failed read) gets one more try first, so that it does not cost a valid login.
+ */
+internal fun <T> openOrReset(open: () -> T, reset: () -> Unit): T {
     try {
-        open()
-    } catch (_: Exception) {
-        reset()
-        open()
+        return open()
+    } catch (e: Exception) {
+        if (!isUndecryptable(e)) {
+            try {
+                return open()
+            } catch (_: Exception) {
+            }
+        }
     }
+    reset()
+    return open()
+}
+
+private val UNDECRYPTABLE = setOf(
+    "javax.crypto.AEADBadTagException",
+    "java.security.UnrecoverableKeyException",
+    "android.security.keystore.KeyPermanentlyInvalidatedException",
+)
+
+private fun isUndecryptable(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(8).any { it.javaClass.name in UNDECRYPTABLE }
 
 class YouTubeAuthManager(private val context: Context) {
 
@@ -75,6 +94,10 @@ class YouTubeAuthManager(private val context: Context) {
     /** The signed-in account, shared by every account-linked stream; null while signed out. */
     val account: StateFlow<YouTubeAccount?> = _account.asStateFlow()
 
+    /** Counts sign-ins: two accounts without a stored channel name are equal in [account]. */
+    private val _signInCount = MutableStateFlow(0)
+    val signInCount: StateFlow<Int> = _signInCount.asStateFlow()
+
     private fun readAccount(): YouTubeAccount? =
         if (isSignedIn()) YouTubeAccount(getChannelName().orEmpty()) else null
 
@@ -99,7 +122,8 @@ class YouTubeAuthManager(private val context: Context) {
             .appendQueryParameter("code_challenge", codeChallenge)
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("access_type", "offline")
-            .appendQueryParameter("prompt", "consent")
+            // select_account: the browser would otherwise reuse its current Google account without asking.
+            .appendQueryParameter("prompt", "select_account consent")
             .build()
 
         Log.d(TAG, "Launching auth flow, redirect_uri=$redirectUri")
@@ -169,13 +193,15 @@ class YouTubeAuthManager(private val context: Context) {
                     .putString(KEY_ACCESS_TOKEN, accessToken)
                     .putLong(KEY_EXPIRY_TIME, System.currentTimeMillis() + expiresIn * 1000)
                     .apply {
-                        if (refreshToken != null) putString(KEY_REFRESH_TOKEN, refreshToken)
+                        // Never keep the previous account's refresh token next to a new account's access token.
+                        if (refreshToken != null) putString(KEY_REFRESH_TOKEN, refreshToken) else remove(KEY_REFRESH_TOKEN)
                     }
                     .remove(KEY_CODE_VERIFIER) // Clean up
                     // The new token may belong to another account, so the stored name is not its name.
                     .remove(KEY_CHANNEL_NAME)
                     .apply()
                 _account.value = readAccount()
+                _signInCount.value += 1
 
                 Log.d(TAG, "Token exchange successful")
                 true

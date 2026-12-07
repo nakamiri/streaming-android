@@ -26,8 +26,11 @@ fun ChatSettingsScreen(
     var twitchChannel by remember { mutableStateOf(chat.twitchChannelName) }
     var youtubeVideoId by remember { mutableStateOf(chat.youtubeVideoId) }
     var fontSize by remember { mutableStateOf(chat.fontSize.toString()) }
+    // Kept here too: the save on back would otherwise write the value from before a switch change not yet saved.
+    var enabled by remember { mutableStateOf(chat.enabled) }
     val edited = {
         chat.copy(
+            enabled = enabled,
             twitchChannelName = twitchChannel.trim(),
             youtubeVideoId = youtubeVideoId.trim(),
             fontSize = (fontSize.toIntOrNull() ?: 14).coerceIn(8, 48),
@@ -62,8 +65,11 @@ fun ChatSettingsScreen(
             SwitchItem(
                 title = "Enable Chat",
                 subtitle = "Show chat overlay during streaming",
-                checked = chat.enabled,
-                onCheckedChange = { onUpdate(edited().copy(enabled = it)) },
+                checked = enabled,
+                onCheckedChange = {
+                    enabled = it
+                    onUpdate(edited())
+                },
             )
 
             Text("Twitch", style = MaterialTheme.typography.titleMedium)

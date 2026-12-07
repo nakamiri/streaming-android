@@ -61,6 +61,7 @@ import com.reaream.app.camera.getVideoStabilizationSupport
 import com.reaream.app.camera.resolveVideoStabilizationRequest
 import com.reaream.app.data.model.AUDIO_BITRATE_KBPS_LIMITS
 import com.reaream.app.data.model.AppSettings
+import com.reaream.app.data.model.StreamConfig
 import com.reaream.app.data.model.AudioInputMode
 import com.reaream.app.data.model.Resolution
 import com.reaream.app.data.model.VIDEO_BITRATE_KBPS_LIMITS
@@ -211,6 +212,8 @@ fun StreamScreen(
         screenWidthDp = configuration.screenWidthDp,
     )
 
+    val cameraStream = streamForCamera(settings.currentStream, engine.getCurrentConfig(), streamState)
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -239,10 +242,9 @@ fun StreamScreen(
                 stabilizationMode = settings.camera.stabilizationMode,
                 torchEnabled = torchEnabled,
                 zoomRatio = zoomRatio,
-                fps = settings.currentStream.fps.let { fps ->
-                    if (streamState.captureFpsLimit > 0) minOf(fps, streamState.captureFpsLimit) else fps
-                },
-                resolution = settings.currentStream.resolution,
+                fps = liveCaptureFps(cameraStream.fps, streamState.captureFpsLimit),
+                fpsFixed = streamState.captureFpsLimit > 0,
+                resolution = cameraStream.resolution,
                 onCameraZoomRange = { min, max ->
                     minZoomRatio = min
                     maxZoomRatio = max
@@ -429,6 +431,7 @@ fun StreamScreen(
             BroadcastPickerDialog(
                 isLoading = broadcastPicker.isLoading,
                 broadcasts = broadcastPicker.broadcasts,
+                notice = broadcastPicker.notice,
                 onSelect = { onSelectBroadcast?.invoke(it) },
                 onDismiss = { onDismissBroadcastPicker?.invoke() },
             )
@@ -464,9 +467,10 @@ private fun StopConfirmDialog(
 }
 
 @Composable
-private fun BroadcastPickerDialog(
+internal fun BroadcastPickerDialog(
     isLoading: Boolean,
     broadcasts: List<com.reaream.app.data.YouTubeApiClient.BroadcastInfo>,
+    notice: String?,
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -483,6 +487,7 @@ private fun BroadcastPickerDialog(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    notice?.let { Text(it, fontSize = 13.sp, color = Color(0xFFFF6B6B)) }
                     // Existing broadcasts
                     broadcasts.forEach { broadcast ->
                         val statusLabel = when (broadcast.status) {
@@ -507,7 +512,7 @@ private fun BroadcastPickerDialog(
                                         color = Color.White,
                                     )
                                     Text(
-                                        statusLabel,
+                                        listOfNotNull(statusLabel, broadcast.privacyLabel).joinToString(" · "),
                                         fontSize = 11.sp,
                                         color = statusColor,
                                     )
@@ -917,6 +922,64 @@ fun CameraPreview(
     cameraEnabled: Boolean = true,
     zoomRatio: Float = 1.0f,
     fps: Int = 30,
+    fpsFixed: Boolean = false,
+    resolution: Resolution = Resolution.HD_720,
+    onCameraZoomRange: ((minZoom: Float, maxZoom: Float) -> Unit)? = null,
+) {
+    CameraBinding(
+        engine = engine,
+        useFrontCamera = useFrontCamera,
+        stabilizationMode = stabilizationMode,
+        torchEnabled = torchEnabled,
+        cameraEnabled = cameraEnabled,
+        zoomRatio = zoomRatio,
+        fps = fps,
+        fpsFixed = fpsFixed,
+        resolution = resolution,
+        onCameraZoomRange = onCameraZoomRange,
+    )
+
+    val glPipeline = engine.glPipeline
+    // SurfaceView for GL rendering output (live camera preview on screen)
+    AndroidView(
+        factory = { ctx ->
+            android.view.SurfaceView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: android.view.SurfaceHolder) {}
+                    override fun surfaceChanged(
+                        holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int
+                    ) {
+                        glPipeline.attachDisplaySurface(holder.surface, width, height)
+                    }
+                    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                        glPipeline.detachDisplaySurface()
+                    }
+                })
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+/**
+ * Binds the camera to the stream pipeline, without anything on screen. The stream screen has it inside
+ * [CameraPreview]; the app shows it alone when the camera has to start while another screen is up.
+ */
+@Composable
+@OptIn(markerClass = [ExperimentalCamera2Interop::class])
+fun CameraBinding(
+    engine: StreamingEngine,
+    useFrontCamera: Boolean,
+    stabilizationMode: VideoStabilizationMode,
+    torchEnabled: Boolean,
+    cameraEnabled: Boolean = true,
+    zoomRatio: Float = 1.0f,
+    fps: Int = 30,
+    fpsFixed: Boolean = false,
     resolution: Resolution = Resolution.HD_720,
     onCameraZoomRange: ((minZoom: Float, maxZoom: Float) -> Unit)? = null,
 ) {
@@ -963,33 +1026,44 @@ fun CameraPreview(
         glPipeline.setFrontCamera(useFrontCamera)
     }
 
+    val frontCamera by rememberUpdatedState(useFrontCamera)
+    // The binding may carry a limited frame rate itself, so lifting a limit sets the stream's own rate, not nothing.
+    fun directFpsRange(limit: Int): Range<Int>? =
+        if (limit > 0) {
+            Range(limit, limit)
+        } else {
+            // A camera without the stream's rate (30 fps front camera, 60 fps stream) gets its widest range back.
+            // With the stream stopped there is nothing to restore: null removes what was set.
+            engine.getCurrentConfig()?.let {
+                findTargetFpsRange(cameraManager, frontCamera, it.fps) ?: widestFpsRange(cameraManager, frontCamera)
+            }
+        }
+
+    val boundFpsLimit by rememberUpdatedState(if (fpsFixed) fps else 0)
     DisposableEffect(lifecycleOwner, engine) {
         var live = engine.state.value.let { it.isStreaming || it.isConnecting }
         fun screenStarted() = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
         // Recomposition stops with the activity, so in the background a thermal limit goes straight to the bound camera.
         var backgroundFpsLimit = 0
+        var backgroundFpsDirect = false
         fun applyBackgroundFpsLimit(limit: Int) {
             if (limit == backgroundFpsLimit) return
             backgroundFpsLimit = limit
-            val camera = cameraInstance ?: return
-            val control = androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl)
-            if (limit > 0) {
-                control.setCaptureRequestOptions(
-                    androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
-                        .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(limit, limit))
-                        .build(),
-                )
-            } else {
-                control.clearCaptureRequestOptions()
-            }
-            Log.i("CameraPreview", "Background capture fps limit: $limit")
+            setBoundCameraFpsRange(cameraInstance ?: return, directFpsRange(limit))
+            backgroundFpsDirect = true
         }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             // A destroyed activity must not leave the camera running behind it.
             val destroyed = event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
             streamCameraLifecycle.update(screenStarted(), live && !destroyed)
+            // The binding going to the background may already carry a limit; lifting it must not look like no change.
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) backgroundFpsLimit = boundFpsLimit
             // Back on screen the camera is bound again with the limit, which the direct option would override.
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) applyBackgroundFpsLimit(0)
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START && backgroundFpsDirect) {
+                backgroundFpsLimit = 0
+                backgroundFpsDirect = false
+                cameraInstance?.let { setBoundCameraFpsRange(it, null) }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         val liveJob = lifecycleOwner.lifecycleScope.launch {
@@ -1005,7 +1079,7 @@ fun CameraPreview(
         }
     }
 
-    DisposableEffect(cameraSelector, fps, resolution, displayRotation, stabilizationMode, cameraEnabled) {
+    DisposableEffect(cameraSelector, fps, fpsFixed, resolution, displayRotation, stabilizationMode, cameraEnabled) {
         pendingCameraRelease?.cancel()
         pendingCameraRelease = null
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
@@ -1035,7 +1109,7 @@ fun CameraPreview(
                         )
                     )
                     .build()
-                val targetFpsRange = findTargetFpsRange(cameraManager, useFrontCamera, fps)
+                val targetFpsRange = findTargetFpsRange(cameraManager, useFrontCamera, fps, fixed = fpsFixed)
                 android.util.Log.i("CameraPreview", "Target fps range for $fps fps: $targetFpsRange")
                 val stabilizationSupport = getVideoStabilizationSupport(cameraManager, useFrontCamera)
                 val stabilizationRequest = resolveVideoStabilizationRequest(stabilizationMode, stabilizationSupport)
@@ -1111,40 +1185,61 @@ fun CameraPreview(
                 try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
             }
             if (engine.state.value.let { it.isStreaming || it.isConnecting }) {
+                val camera = cameraInstance
                 pendingCameraRelease = lifecycleOwner.lifecycleScope.launch {
-                    engine.state.first { !it.isStreaming && !it.isConnecting }
-                    unbind()
+                    // Nothing rebinds the camera while this screen is away, so a thermal limit goes straight to it.
+                    // Starts from what this binding carries, so a limit that changed before the screen left still counts.
+                    var limit = if (fpsFixed) fps else 0
+                    var direct = false
+                    try {
+                        engine.state.first { state ->
+                            val live = state.isStreaming || state.isConnecting
+                            if (live && camera != null && state.captureFpsLimit != limit) {
+                                limit = state.captureFpsLimit
+                                setBoundCameraFpsRange(camera, directFpsRange(limit))
+                                direct = true
+                            }
+                            !live
+                        }
+                        unbind()
+                    } finally {
+                        // The next binding carries the limit itself, and the direct option would override it.
+                        if (direct && camera != null) setBoundCameraFpsRange(camera, null)
+                    }
                 }
             } else {
                 unbind()
             }
         }
     }
-
-    // SurfaceView for GL rendering output (live camera preview on screen)
-    AndroidView(
-        factory = { ctx ->
-            android.view.SurfaceView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-                holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                    override fun surfaceCreated(holder: android.view.SurfaceHolder) {}
-                    override fun surfaceChanged(
-                        holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int
-                    ) {
-                        glPipeline.attachDisplaySurface(holder.surface, width, height)
-                    }
-                    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                        glPipeline.detachDisplaySurface()
-                    }
-                })
-            }
-        },
-        modifier = modifier,
-    )
 }
+
+/** Sets the frame rate of an already bound camera without binding it again; null removes what was set here. */
+@OptIn(markerClass = [ExperimentalCamera2Interop::class])
+private fun setBoundCameraFpsRange(camera: androidx.camera.core.Camera, range: Range<Int>?) {
+    val control = androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl)
+    if (range != null) {
+        control.setCaptureRequestOptions(
+            androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+                .build(),
+        )
+    } else {
+        control.clearCaptureRequestOptions()
+    }
+    Log.i("CameraPreview", "Direct capture fps range: $range")
+}
+
+/**
+ * The stream whose frame rate and resolution the camera runs at: while live the one the stream was started with,
+ * so that saving another resolution or frame rate mid-stream does not reopen the camera with it.
+ */
+internal fun streamForCamera(saved: StreamConfig, active: StreamConfig?, state: StreamingEngine.StreamState): StreamConfig =
+    if (active != null && (state.isStreaming || state.isConnecting)) active else saved
+
+/** The stream's frame rate, lowered to the thermal capture limit when one is set. */
+internal fun liveCaptureFps(streamFps: Int, captureFpsLimit: Int): Int =
+    if (captureFpsLimit > 0) minOf(streamFps, captureFpsLimit) else streamFps
 
 private fun computeVideoAspectRatio(width: Int, height: Int, isLandscape: Boolean): Float {
     val w = width.coerceAtLeast(1)
@@ -1165,8 +1260,11 @@ private fun findTargetFpsRange(
     cameraManager: CameraManager?,
     useFrontCamera: Boolean,
     targetFps: Int,
+    fixed: Boolean = false,
 ): Range<Int>? {
-    if (cameraManager == null || targetFps <= 30) return null
+    // At 30 fps and below the camera may slow down for exposure. A thermal limit is [fixed]: it asks for exactly
+    // that rate, as the limit set directly on a bound camera does.
+    if (cameraManager == null || (targetFps <= 30 && !fixed)) return null
 
     return try {
         val desiredFacing = if (useFrontCamera) {
@@ -1195,6 +1293,17 @@ private fun findTargetFpsRange(
     } catch (_: Exception) {
         null
     }
+}
+
+/** The range that leaves the camera most room to slow down for exposure: highest upper bound, then lowest lower. */
+private fun widestFpsRange(cameraManager: CameraManager?, useFrontCamera: Boolean): Range<Int>? = try {
+    val facing = if (useFrontCamera) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+    cameraManager?.cameraIdList
+        ?.firstOrNull { cameraManager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == facing }
+        ?.let { cameraManager.getCameraCharacteristics(it).get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) }
+        ?.maxWithOrNull(compareBy<Range<Int>> { it.upper }.thenByDescending { it.lower })
+} catch (_: Exception) {
+    null
 }
 
 private fun findCameraPreviewRotation(

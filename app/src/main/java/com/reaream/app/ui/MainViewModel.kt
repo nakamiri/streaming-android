@@ -12,9 +12,11 @@ import com.reaream.app.chat.ChatManager
 import com.reaream.app.data.LocationProvider
 import com.reaream.app.data.MapTileProvider
 import com.reaream.app.data.SettingsRepository
+import com.reaream.app.data.BroadcastNotUsableException
 import com.reaream.app.data.YouTubeApiClient
 import com.reaream.app.data.YouTubeAuthManager
 import com.reaream.app.data.savedBroadcastIdIfListed
+import com.reaream.app.data.withoutSavedBroadcast
 import com.reaream.app.data.model.*
 import com.reaream.app.service.StreamingService
 import com.reaream.app.streaming.AudioCapture
@@ -76,6 +78,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isVisible: Boolean = false,
         val broadcasts: List<YouTubeApiClient.BroadcastInfo> = emptyList(),
         val config: StreamConfig? = null,
+        /** Why the picker came back, shown inside it: an error behind the dialog would not be seen. */
+        val notice: String? = null,
     )
     private val _broadcastPicker = MutableStateFlow(BroadcastPickerState())
     val broadcastPicker: StateFlow<BroadcastPickerState> = _broadcastPicker.asStateFlow()
@@ -93,10 +97,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleOAuthCallback(uri: Uri) {
         _oauthCallback.tryEmit(uri)
-    }
-
-    fun signOutYouTube() {
-        youtubeAuthManager.signOut()
     }
 
     val settings: StateFlow<AppSettings> = settingsRepo.settings
@@ -201,13 +201,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleStreaming() {
         val state = streamState.value
+        // The one trace of a tap that starts nothing: without it a lost tap and an ignored one look alike.
+        Log.i(TAG, "Go Live tapped: streaming=${state.isStreaming} connecting=${state.isConnecting} startPending=${_startPending.value}")
         if (state.isStreaming || state.isConnecting) {
             if (currentYoutubeBroadcastId != null) {
                 _stopConfirmVisible.value = true
             } else {
                 stopStreaming(endBroadcast = false)
             }
-        } else {
+        } else if (!_startPending.value) {
+            // A second tap during the YouTube setup would run it twice and could create a second broadcast.
             startStreaming()
         }
     }
@@ -238,15 +241,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startStreamingWithConfig(config)
     }
 
+    private var lastListedBroadcasts: List<YouTubeApiClient.BroadcastInfo> = emptyList()
+
+    /** True from the Go Live tap until the YouTube setup has started the stream or given up. */
+    private val _startPending = MutableStateFlow(false)
+    val startPending: StateFlow<Boolean> = _startPending.asStateFlow()
+
     private fun startYouTubeOAuthStreaming(config: StreamConfig) {
+        _startPending.value = true
         viewModelScope.launch {
             _youtubeSetupError.value = null
             _broadcastPicker.value = BroadcastPickerState(isLoading = true, isVisible = true, config = config)
 
             // Fetch existing broadcasts (upcoming + live)
-            val upcoming = youtubeApiClient.listBroadcasts("upcoming").getOrDefault(emptyList())
-            val live = youtubeApiClient.listBroadcasts("active").getOrDefault(emptyList())
+            val upcoming = youtubeApiClient.listBroadcasts("upcoming")
+                .onFailure { Log.w(TAG, "Listing upcoming broadcasts failed: ${it.message}") }.getOrDefault(emptyList())
+            val live = youtubeApiClient.listBroadcasts("active")
+                .onFailure { Log.w(TAG, "Listing live broadcasts failed: ${it.message}") }.getOrDefault(emptyList())
             val all = live + upcoming
+            lastListedBroadcasts = all
+            Log.i(TAG, "Broadcasts listed: live=${live.size} upcoming=${upcoming.size}")
 
             // The broadcast chosen in the wizard starts without asking again while YouTube still lists it.
             // The picker's buttons work while the list loads; a choice made there must not be overridden.
@@ -266,16 +280,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissBroadcastPicker() {
+        Log.i(TAG, "Broadcast picker closed without a start")
         _broadcastPicker.value = BroadcastPickerState()
+        _startPending.value = false
     }
 
     fun startWithBroadcast(existingBroadcastId: String?) {
-        val config = _broadcastPicker.value.config ?: return
+        val config = _broadcastPicker.value.config ?: run {
+            Log.w(TAG, "Broadcast chosen with no picker open")
+            return
+        }
         _broadcastPicker.value = BroadcastPickerState()
 
         viewModelScope.launch {
             _youtubeSetupError.value = null
-            Log.d("MainViewModel", "Starting YouTube OAuth streaming, existingBroadcast=$existingBroadcastId")
+            Log.d(TAG, "Starting YouTube OAuth streaming, existingBroadcast=$existingBroadcastId")
 
             val resolutionStr = when (config.resolution) {
                 Resolution.HD_720 -> "720p"
@@ -297,17 +316,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             result.onSuccess { (broadcastId, ingestion) ->
-                Log.d("MainViewModel", "YouTube setup success: broadcastId=$broadcastId, rtmpUrl=${ingestion.rtmpUrl}")
+                Log.d(TAG, "YouTube setup success: broadcastId=$broadcastId, rtmpUrl=${ingestion.rtmpUrl}")
                 currentYoutubeBroadcastId = broadcastId
                 _youtubeLiveUrl.value = "https://youtube.com/watch?v=$broadcastId"
                 val oauthConfig = config.copy(
                     url = ingestion.rtmpUrl,
                     streamKey = ingestion.streamKey,
                 )
-                startStreamingWithConfig(oauthConfig)
+                try {
+                    startStreamingWithConfig(oauthConfig)
+                } finally {
+                    _startPending.value = false
+                }
             }.onFailure { error ->
-                Log.e("MainViewModel", "YouTube setup failed", error)
-                _youtubeSetupError.value = error.message ?: "YouTube 配信のセットアップに失敗しました"
+                Log.e(TAG, "YouTube setup failed", error)
+                if (error is BroadcastNotUsableException && existingBroadcastId != null) {
+                    // A saved broadcast would fail the same way on every start: forget it and ask again.
+                    settingsRepo.update { it.copy(streams = withoutSavedBroadcast(it.streams, existingBroadcastId)) }
+                    lastListedBroadcasts = lastListedBroadcasts.filterNot { it.id == existingBroadcastId }
+                    _broadcastPicker.value = BroadcastPickerState(
+                        isVisible = true,
+                        broadcasts = lastListedBroadcasts,
+                        config = config.copy(youtubeBroadcastId = ""),
+                        notice = "選んだ配信枠にはストリームが紐づいていないため使えません。別の配信枠を選ぶか、新規作成してください。",
+                    )
+                } else {
+                    _youtubeSetupError.value = error.message ?: "YouTube 配信のセットアップに失敗しました"
+                    _startPending.value = false
+                }
             }
         }
     }
@@ -321,6 +357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         config.startValidationError()?.let { error ->
+            Log.w(TAG, "Start refused: $error")
             streamingEngine.showError(error)
             return
         }
@@ -341,6 +378,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         audioCapture.inputMode = settings.value.audio.inputMode
         audioCapture.toneFrequencyHz = settings.value.audio.toneFrequencyHz
         if (!audioCapture.start(context)) {
+            Log.w(TAG, "Start refused: audio input did not start (mode=${audioCapture.inputMode})")
             streamingEngine.showError("音声入力の初期化に失敗したため、配信を開始できません。")
             return
         }
@@ -370,8 +408,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (endBroadcast) {
                 viewModelScope.launch {
                     youtubeApiClient.transitionBroadcast(broadcastId, "complete")
-                    currentYoutubeBroadcastId = null
-                    _youtubeLiveUrl.value = null
+                    // A new broadcast may have started while this call was in flight; its id and URL stay.
+                    if (currentYoutubeBroadcastId == broadcastId) {
+                        currentYoutubeBroadcastId = null
+                        _youtubeLiveUrl.value = null
+                    }
                 }
             }
             // If not ending, keep broadcastId so user can reconnect via the picker
@@ -520,7 +561,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val isLive: Boolean
+        get() = streamState.value.isStreaming || streamState.value.isConnecting || _startPending.value
+
     fun selectStream(index: Int) {
+        // The running stream reads the selected stream; another one must not take its place mid-stream.
+        if (isLive && index != settings.value.selectedStreamIndex) return
         viewModelScope.launch {
             settingsRepo.update { it.copy(selectedStreamIndex = index) }
         }
@@ -535,15 +581,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addStreamFromWizard(config: StreamConfig) {
+        val keepSelection = isLive
         viewModelScope.launch {
             settingsRepo.update {
                 val newStreams = it.streams + config
-                it.copy(streams = newStreams, selectedStreamIndex = newStreams.size - 1)
+                it.copy(
+                    streams = newStreams,
+                    selectedStreamIndex = if (keepSelection) it.selectedStreamIndex else newStreams.size - 1,
+                )
             }
         }
     }
 
     fun deleteStream(index: Int) {
+        if (isLive && index == settings.value.selectedStreamIndex) return
         viewModelScope.launch {
             settingsRepo.update {
                 if (it.streams.size <= 1) return@update it
@@ -587,6 +638,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         streamingEngine.glPipeline.setExternalSourceMode(videoFromRtmp)
+        streamingEngine.onVideoSourceChanged(videoFromRtmp)
         val port = s.camera.rtmpReceivePort
         viewModelScope.launch(ingestDispatcher) {
             if (videoFromRtmp || audioFromRtmp) {
@@ -702,23 +754,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         context.startService(intent)
     }
 
-    private fun buildLiveStreamConfig(savedConfig: StreamConfig): StreamConfig {
-        val active = streamingEngine.getCurrentConfig() ?: return savedConfig
-        return savedConfig.copy(
-            url = active.url,
-            streamKey = active.streamKey,
-            authType = active.authType,
-            youtubeChannelId = active.youtubeChannelId,
-            youtubeChannelName = active.youtubeChannelName,
-            youtubeBroadcastTitle = active.youtubeBroadcastTitle,
-            youtubePrivacy = active.youtubePrivacy,
-            youtubeLatency = active.youtubeLatency,
-            youtubeAutoStart = active.youtubeAutoStart,
-            youtubeAutoStop = active.youtubeAutoStop,
-        )
-    }
+    private fun buildLiveStreamConfig(savedConfig: StreamConfig): StreamConfig =
+        liveStreamConfig(savedConfig, streamingEngine.getCurrentConfig())
 }
 
+/**
+ * The config a running stream takes from an edited saved one: bitrates, adaptive quality and reconnect settings
+ * follow the edit; the destination and everything the encoders and the connection were built with stay as started.
+ */
+internal fun liveStreamConfig(savedConfig: StreamConfig, active: StreamConfig?): StreamConfig {
+    if (active == null) return savedConfig
+    return savedConfig.copy(
+        url = active.url,
+        streamKey = active.streamKey,
+        authType = active.authType,
+        // A reconnect would otherwise open another protocol or announce another codec than the encoder's.
+        protocol = active.protocol,
+        srtLatency = active.srtLatency,
+        resolution = active.resolution,
+        fps = active.fps,
+        videoCodec = active.videoCodec,
+        youtubeChannelId = active.youtubeChannelId,
+        youtubeChannelName = active.youtubeChannelName,
+        youtubeBroadcastTitle = active.youtubeBroadcastTitle,
+        youtubePrivacy = active.youtubePrivacy,
+        youtubeLatency = active.youtubeLatency,
+        youtubeAutoStart = active.youtubeAutoStart,
+        youtubeAutoStop = active.youtubeAutoStop,
+    )
+}
+
+private const val TAG = "MainViewModel"
 private val VIDEO_BITRATE_PRESETS_KBPS = listOf(4000, 5000, 6000, 8000)
 private val AUDIO_BITRATE_PRESETS_KBPS = listOf(96, 128, 160, 192)
 

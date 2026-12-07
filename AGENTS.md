@@ -107,7 +107,7 @@ adb shell screencap -p /sdcard/screen.png && adb pull /sdcard/screen.png /tmp/sc
 #   各ウィジェットをドラッグで移動可能。+/- とズームのボタンは、最後にタップかドラッグしたウィジェットにだけ出る（何もない場所をタップすると消える）
 #   位置は縦画面用と横画面用で別々に保存される（編集中の向きの位置だけが変わる。サイズは共通）
 #   +/- ボタンでサイズ変更（テキスト: 8-60, 地図: 60-400dp）
-#   ボタンは選んだウィジェットの下（下に入らなければ上）に、プレビューの枠内へ収めて出る。地図は🔍ズーム操作ボタンが +/- の上に並ぶ
+#   ボタンは選んだウィジェットの下・上・左・右のうち、プレビューの枠内に収まり、ほかのウィジェットに重ならない側に出る。地図は🔍ズーム操作ボタンが +/- の上に並ぶ
 #   RTMP 受信でウィジェットを縮小表示していても、ボタンの大きさは変わらない
 #   「Reset」で全ウィジェットのサイズと、編集中の向きの位置を初期値に戻す
 #   「Cancel」で今回の編集内容を破棄
@@ -192,7 +192,7 @@ YouTube アカウント連携で配信する機能。Chrome Custom Tabs + PKCE O
 
 Streams 一覧から OAuth ストリームを編集 (Edit アイコン) すると、アカウントセクションが表示される。
 - YouTube アカウントはアプリ全体で 1 つ。チャンネル名はログイン中のアカウント（`YouTubeAuthManager.account`）から表示し、未ログインなら「アカウント未連携」と出る
-- 「切り替え」ボタン → `signOut()` 後に `launchAuthFlow()` → Chrome Custom Tab で再認証。切り替えはアカウント連携したすべてのストリームに効く
+- 「切り替え」ボタン → `launchAuthFlow()` → Chrome Custom Tab でアカウントを選んで再認証。認証が成功するまで今のアカウントは連携したまま（ブラウザでキャンセルしても未連携にならない）。切り替えはアカウント連携したすべてのストリームに効く。アカウント連携したストリームを配信しているあいだは切り替えできない（配信枠の終了に、開始したアカウントが要る）
 - 「YouTube 接続方法」でストリームキー方式に切り替えられる（連携に戻すにはウィザードで作り直す）
 
 #### アダプティブ品質
@@ -238,6 +238,11 @@ adb logcat -d -s "StreamingEngine:*" | grep -E "Error|Video" | head -20
 
 # エラーのみ
 adb logcat -d -s "RtmpConnection:*" "RtmpSender:*" | grep -E "Broken|Error|failed" | head -10
+
+# Go Live を押しても配信が始まらないとき（タップが届いたか、どこで止まったか）
+# 「Go Live tapped」が無ければタップがアプリに届いていない（接続中はボタンが無効で、押しても届かない）
+# あれば続く行に止まった理由が出る。YouTube の API エラーは YouTubeApi タグに出る
+adb logcat -d -s "MainViewModel:*" "StreamingEngine:*" "YouTubeApi:*" | grep -vE ":[[:space:]]+at " | tail -40
 
 # 位置情報プロバイダーのログ
 adb logcat -d -s "LocationProvider:*"

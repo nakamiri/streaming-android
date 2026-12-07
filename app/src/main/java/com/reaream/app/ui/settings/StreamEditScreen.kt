@@ -35,8 +35,8 @@ fun StreamEditScreen(
     onSave: (Int, StreamConfig) -> Unit,
     youtubeAuthManager: YouTubeAuthManager? = null,
     youtubeAccount: YouTubeAccount? = null,
+    accountLocked: Boolean = false,
     oauthCallback: SharedFlow<Uri>? = null,
-    onSignOutYouTube: (() -> Unit)? = null,
 ) {
     val stream = settings.streams.getOrElse(streamIndex) { StreamConfig() }
 
@@ -69,7 +69,6 @@ fun StreamEditScreen(
     // YouTube OAuth state (only relevant when authType == YOUTUBE_OAUTH)
     var isAuthenticating by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
     val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
 
     LaunchedEffect(oauthCallback) {
@@ -482,7 +481,9 @@ fun StreamEditScreen(
                 } else if (youtubeAccount != null) {
                     ListItem(
                         headlineContent = { Text(youtubeChannelLabel(youtubeAccount)) },
-                        supportingContent = { Text("ログイン済み") },
+                        supportingContent = {
+                            Text(if (accountLocked) "ログイン済み（YouTube へ配信中は切り替えできません）" else "ログイン済み")
+                        },
                         leadingContent = {
                             Icon(
                                 Icons.Filled.AccountCircle,
@@ -491,14 +492,11 @@ fun StreamEditScreen(
                             )
                         },
                         trailingContent = {
-                            TextButton(onClick = {
-                                scope.launch {
-                                    onSignOutYouTube?.invoke()
-                                    if (activity != null) {
-                                        youtubeAuthManager.launchAuthFlow(activity)
-                                    }
-                                }
-                            }) {
+                            // No sign-out first: cancelling in the browser must leave the current account linked.
+                            TextButton(
+                                enabled = !accountLocked,
+                                onClick = { if (activity != null) youtubeAuthManager.launchAuthFlow(activity) },
+                            ) {
                                 Text("切り替え")
                             }
                         },

@@ -442,7 +442,7 @@ class GlStreamPipeline(
             val encoderSurface = encoderEglSurface ?: return
             eglCore.makeCurrent(encoderSurface)
             drawScene(texMatrix, overlay, overlayVersion, encW, encH, rotation, mirror = false, drawSource)
-            val presentationNs = encoderTimeline.presentationTimeNs(frameTimestampNs)
+            val presentationNs = encoderTimeline.presentationTimeNs(frameTimestampNs, System.nanoTime())
             val eglDisplay = eglCore.eglDisplay ?: return
             EGLExt.eglPresentationTimeANDROID(
                 eglDisplay,
