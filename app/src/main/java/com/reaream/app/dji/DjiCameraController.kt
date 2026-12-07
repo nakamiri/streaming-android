@@ -18,11 +18,13 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,6 +76,9 @@ class DjiCameraController(private val context: Context) {
     private var maxWriteSize = DEFAULT_ATT_MTU - 3
     private var findScan: ScanCallback? = null
 
+    private val scanStarts = ArrayDeque<Long>()
+    private var mtuNegotiated = false
+
     private val ops = ArrayDeque<GattOp>()
     private var opInFlight = false
     private var busyRetries = 0
@@ -90,8 +95,10 @@ class DjiCameraController(private val context: Context) {
     fun startDiscovery(): String? {
         bluetoothProblem()?.let { return it }
         if (_discovering.value) return null
+        if (!scanAllowed()) return "検索を続けて行いすぎました。30 秒ほど待ってからもう一度お試しください。"
         _discovered.value = emptyList()
         val scanner = adapter?.bluetoothLeScanner ?: return "Bluetooth をオンにしてください。"
+        recordScan()
         scanner.startScan(djiFilters(), scanSettings(), discoveryCallback)
         _discovering.value = true
         handler.postDelayed(stopDiscoveryRunnable, DISCOVERY_MS)
@@ -126,6 +133,7 @@ class DjiCameraController(private val context: Context) {
 
     /** Asks the camera at [address] to stream; progress and failures show in [status]. */
     fun start(address: String, request: DjiStartRequest) {
+        if (session != null) return
         close()
         bluetoothProblem()?.let {
             _status.value = DjiControlStatus(error = it)
@@ -149,10 +157,28 @@ class DjiCameraController(private val context: Context) {
                 handler.post { if (findScan === this) fail("Bluetooth の検索を始められませんでした（$errorCode）。") }
             }
         }
+        val bluetooth = adapter ?: return fail("Bluetooth をオンにしてください。")
+        val scanner = bluetooth.bluetoothLeScanner ?: return fail("Bluetooth をオンにしてください。")
+        // Android drops the results of a sixth scan in 30 seconds without a word, so past that the camera is dialed blind.
+        if (!scanAllowed()) {
+            Log.i(TAG, "Scan budget used up, connecting without scanning")
+            connect(bluetooth.getRemoteDevice(address))
+            return
+        }
         findScan = callback
+        recordScan()
         // Connecting only to an advertising camera: one that is off would otherwise be waited on in silence.
-        adapter?.bluetoothLeScanner?.startScan(djiFilters(), scanSettings(), callback)
-            ?: fail("Bluetooth をオンにしてください。")
+        scanner.startScan(djiFilters(), scanSettings(), callback)
+    }
+
+    private fun scanAllowed(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        while (scanStarts.isNotEmpty() && now - scanStarts.first() > SCAN_WINDOW_MS) scanStarts.removeFirst()
+        return scanStarts.size < MAX_SCANS_PER_WINDOW
+    }
+
+    private fun recordScan() {
+        scanStarts.addLast(android.os.SystemClock.elapsedRealtime())
     }
 
     /** Asks the camera to stop streaming, then lets it go. */
@@ -192,7 +218,10 @@ class DjiCameraController(private val context: Context) {
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             handler.post {
                 if (gatt !== this@DjiCameraController.gatt) return@post
-                if (status == BluetoothGatt.GATT_SUCCESS) maxWriteSize = mtu - 3
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    maxWriteSize = mtu - 3
+                    mtuNegotiated = true
+                }
                 Log.i(TAG, "MTU $mtu (status $status)")
                 gatt.discoverServices()
             }
@@ -214,7 +243,9 @@ class DjiCameraController(private val context: Context) {
             handler.post {
                 if (gatt !== this@DjiCameraController.gatt) return@post
                 opDone()
-                if (descriptor.characteristic.uuid == FFF4) {
+                if (descriptor.characteristic.uuid == FFF4 && status != BluetoothGatt.GATT_SUCCESS) {
+                    fail("カメラからの通知を有効にできませんでした（$status）。")
+                } else if (descriptor.characteristic.uuid == FFF4) {
                     session?.onNotificationsReady()
                     publish()
                 }
@@ -284,6 +315,7 @@ class DjiCameraController(private val context: Context) {
         val error = when (_status.value.state) {
             DjiState.STOPPING_STREAM -> null
             DjiState.STREAMING -> "カメラとの Bluetooth 接続が切れました。カメラの配信は続いていることがあります。"
+            DjiState.CONNECTING -> "カメラにつながりませんでした。電源を入れて近くに置いてください。"
             else -> "カメラとの接続が切れました。"
         }
         finish(error)
@@ -320,7 +352,13 @@ class DjiCameraController(private val context: Context) {
             is GattOp.EnableNotifications -> enableNotifications(gatt, op.characteristic)
             is GattOp.Write -> {
                 if (op.value.size > maxWriteSize) {
-                    fail("Bluetooth で一度に送れる大きさを超えました。送り先の URL を短くしてください。")
+                    fail(
+                        if (mtuNegotiated) {
+                            "Bluetooth で一度に送れる大きさを超えました。送り先の URL を短くしてください。"
+                        } else {
+                            "カメラと一度に送れる大きさを決められませんでした。"
+                        },
+                    )
                     return
                 }
                 writeValue(gatt, op.value)
@@ -396,6 +434,7 @@ class DjiCameraController(private val context: Context) {
         gatt = null
         writeCharacteristic = null
         maxWriteSize = DEFAULT_ATT_MTU - 3
+        mtuNegotiated = false
         session = null
     }
 
@@ -413,6 +452,11 @@ class DjiCameraController(private val context: Context) {
     private fun bluetoothProblem(): String? = when {
         !DjiPermissions.granted(context) -> "Bluetooth の権限を許可してください。"
         adapter?.isEnabled != true -> "Bluetooth をオンにしてください。"
+        // Before Android 12 a BLE scan returns nothing while location is off.
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            context.getSystemService(LocationManager::class.java)
+                ?.let { LocationManagerCompat.isLocationEnabled(it) } == false ->
+            "位置情報をオンにしてください。Android 11 以前では Bluetooth の検索に要ります。"
         else -> null
     }
 
@@ -437,6 +481,9 @@ class DjiCameraController(private val context: Context) {
         private const val DISCOVERY_MS = 30_000L
         private const val BUSY_RETRY_MS = 50L
         private const val MAX_BUSY_RETRIES = 40
+        private const val SCAN_WINDOW_MS = 30_000L
+        // Android allows 5; one is left for a start right after a search.
+        private const val MAX_SCANS_PER_WINDOW = 4
 
         private fun djiFilters(): List<ScanFilter> = DjiModel.COMPANY_IDS.map {
             ScanFilter.Builder().setManufacturerData(it, byteArrayOf()).build()
