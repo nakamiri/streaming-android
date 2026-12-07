@@ -729,7 +729,10 @@ class StreamingEngine {
     private fun launchStatsUpdater(session: Int) {
         statsJob?.cancel()
         statsJob = scope.launch {
-            var lastBytes = totalBytesSent.get()
+            // A new connection counts from zero, and this loop is relaunched for each one.
+            val initialStats = connection?.sendStats()
+            var lastBytes = initialStats?.bytesSent ?: totalBytesSent.get()
+            var lastQueueDrops = initialStats?.droppedFrames ?: 0L
             var secondsWithoutVideo = 0
 
             while (isSessionActive(session) && _state.value.isStreaming) {
@@ -754,16 +757,23 @@ class StreamingEngine {
                 }
 
                 val elapsed = (System.nanoTime() - startTimeNanos) / 1_000_000_000L
-                val bytesNow = totalBytesSent.get()
-                val bytesDelta = bytesNow - lastBytes
+                val stats = currentConnection?.sendStats()
+                val bytesNow = stats?.bytesSent ?: totalBytesSent.get()
+                val bytesDelta = (bytesNow - lastBytes).coerceAtLeast(0L)
                 lastBytes = bytesNow
                 val bitrateKbps = ((bytesDelta * 8) / 1000).toInt()
+                val queueDrops = stats?.let { (it.droppedFrames - lastQueueDrops).coerceAtLeast(0L).toInt() } ?: 0
+                stats?.let { lastQueueDrops = it.droppedFrames }
                 val fps = videoFramesSentThisSecond.getAndSet(0)
                 val sendDropped = videoFramesDroppedThisSecond.getAndSet(0)
                 val renderDropped = glPipeline.framesDropped.getAndSet(0)
                 val dropped = sendDropped + renderDropped
                 if (dropped > 0) {
-                    Log.w(TAG, "Dropped frames in the last second: send=$sendDropped render=$renderDropped (sent $fps)")
+                    Log.w(
+                        TAG,
+                        "Dropped frames in the last second: send=$sendDropped render=$renderDropped (sent $fps)" +
+                            (stats?.let { " queue=${it.queuedFrames}/${it.queueCapacity}" } ?: ""),
+                    )
                 }
                 updateThermalLevel()
 
@@ -771,6 +781,8 @@ class StreamingEngine {
                     connected = currentConnection != null && currentConnection.isConnected,
                     sentKbps = bitrateKbps,
                     requestedKbps = computeRequestedVideoBitrateKbps(),
+                    queueDrops = queueDrops,
+                    queueUsage = stats?.takeIf { it.queueCapacity > 0 }?.let { it.queuedFrames.toFloat() / it.queueCapacity },
                 )
 
                 _state.update { it.copy(
@@ -1023,20 +1035,37 @@ internal const val THERMAL_CAPTURE_FPS = 30
 internal fun thermalCaptureFpsLimit(level: ThermalLevel, externalSource: Boolean, configuredFps: Int): Int =
     if (level == ThermalLevel.LOW_FPS && !externalSource && configuredFps > THERMAL_CAPTURE_FPS) THERMAL_CAPTURE_FPS else 0
 
-/** [requestedKbps] is the encoder's current target, so a stream already lowered can still be judged GOOD. */
+/**
+ * [queueUsage] is the filled share of the connection's send queue, null when it has none.
+ * [requestedKbps] is the encoder's current target, so a stream already lowered can still be judged GOOD.
+ */
 internal fun judgeConnectionQuality(
     connected: Boolean,
     sentKbps: Int,
     requestedKbps: Int,
+    queueDrops: Int = 0,
+    queueUsage: Float? = null,
 ): StreamingEngine.ConnectionQuality {
+    if (!connected || sentKbps <= 0) return StreamingEngine.ConnectionQuality.POOR
+    if (queueUsage != null) {
+        // A VBR encoder undershoots on still scenes, so the sent bitrate says nothing while the queue is empty.
+        return when {
+            queueDrops > 0 || queueUsage >= QUEUE_USAGE_POOR -> StreamingEngine.ConnectionQuality.POOR
+            queueUsage >= QUEUE_USAGE_FAIR -> StreamingEngine.ConnectionQuality.FAIR
+            else -> StreamingEngine.ConnectionQuality.GOOD
+        }
+    }
     val ratio = if (requestedKbps > 0) sentKbps.toFloat() / requestedKbps else 1f
     return when {
-        !connected -> StreamingEngine.ConnectionQuality.POOR
-        sentKbps <= 0 || ratio < 0.4f -> StreamingEngine.ConnectionQuality.POOR
+        ratio < 0.4f -> StreamingEngine.ConnectionQuality.POOR
         ratio < 0.75f -> StreamingEngine.ConnectionQuality.FAIR
         else -> StreamingEngine.ConnectionQuality.GOOD
     }
 }
+
+/** RootEncoder's own hasCongestion() threshold. */
+private const val QUEUE_USAGE_POOR = 0.2f
+private const val QUEUE_USAGE_FAIR = 0.05f
 
 /** Lowers the video bitrate after 3 POOR seconds in a row and raises it again after 10 GOOD ones. */
 internal class AdaptiveBitrateController {

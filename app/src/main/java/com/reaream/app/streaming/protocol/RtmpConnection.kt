@@ -133,12 +133,14 @@ class RtmpConnection(
 
             if (!videoInfoSent) return false // Can't send video without SPS/PPS
 
-            val buffer = ByteBuffer.wrap(data)
+            val client = rtmpClient ?: return false
             val info = MediaCodec.BufferInfo().apply {
                 set(0, data.size, timestampUs, flags)
             }
-            rtmpClient?.sendVideo(buffer, info)
-            return true
+            // The client only queues the frame; when the queue is full it counts a drop and returns.
+            val droppedBefore = client.droppedVideoFrames
+            client.sendVideo(ByteBuffer.wrap(data), info)
+            return client.droppedVideoFrames == droppedBefore
         } catch (e: Exception) {
             Log.e(TAG, "Error sending video", e)
             isConnected = false
@@ -149,17 +151,28 @@ class RtmpConnection(
     override fun sendAudio(data: ByteArray, timestampUs: Long, flags: Int): Boolean {
         if (!isConnected) return false
         try {
-            val buffer = ByteBuffer.wrap(data)
+            val client = rtmpClient ?: return false
             val info = MediaCodec.BufferInfo().apply {
                 set(0, data.size, timestampUs, flags)
             }
-            rtmpClient?.sendAudio(buffer, info)
-            return true
+            val droppedBefore = client.droppedAudioFrames
+            client.sendAudio(ByteBuffer.wrap(data), info)
+            return client.droppedAudioFrames == droppedBefore
         } catch (e: Exception) {
             Log.e(TAG, "Error sending audio", e)
             isConnected = false
             return false
         }
+    }
+
+    override fun sendStats(): SendStats? {
+        val client = rtmpClient ?: return null
+        return SendStats(
+            bytesSent = client.bytesSend,
+            droppedFrames = client.droppedVideoFrames + client.droppedAudioFrames,
+            queuedFrames = client.getItemsInCache(),
+            queueCapacity = client.cacheSize,
+        )
     }
 
     /**

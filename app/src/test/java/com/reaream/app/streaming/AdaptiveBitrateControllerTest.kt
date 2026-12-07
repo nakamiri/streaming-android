@@ -75,6 +75,42 @@ class AdaptiveBitrateControllerTest {
     }
 
     @Test
+    fun `a filling send queue is poor even when the bitrate looks fine`() {
+        assertEquals(
+            ConnectionQuality.POOR,
+            judgeConnectionQuality(true, sentKbps = 6000, requestedKbps = 6000, queueUsage = 0.25f),
+        )
+        assertEquals(
+            ConnectionQuality.FAIR,
+            judgeConnectionQuality(true, sentKbps = 6000, requestedKbps = 6000, queueUsage = 0.1f),
+        )
+    }
+
+    @Test
+    fun `frames dropped from the send queue are poor`() {
+        assertEquals(
+            ConnectionQuality.POOR,
+            judgeConnectionQuality(true, sentKbps = 6000, requestedKbps = 6000, queueDrops = 1, queueUsage = 0f),
+        )
+    }
+
+    @Test
+    fun `an empty send queue is good while a still scene undershoots the target`() {
+        assertEquals(
+            ConnectionQuality.GOOD,
+            judgeConnectionQuality(true, sentKbps = 800, requestedKbps = 6000, queueUsage = 0f),
+        )
+    }
+
+    @Test
+    fun `nothing sent is poor even with an empty queue`() {
+        assertEquals(
+            ConnectionQuality.POOR,
+            judgeConnectionQuality(true, sentKbps = 0, requestedKbps = 6000, queueUsage = 0f),
+        )
+    }
+
+    @Test
     fun `reset forgets the lowered bitrate`() {
         val controller = AdaptiveBitrateController()
         repeat(3) { controller.onSecond(ConnectionQuality.POOR, configured) }
