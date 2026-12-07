@@ -256,12 +256,19 @@ class GlStreamPipeline(
     fun attachDisplaySurface(surface: Surface, width: Int, height: Int) {
         if (released || initFailed) return
         glHandler.post {
-            val offscreen = offscreenSurface
-            if (displayEglSurface != null && offscreen != null) {
-                eglCore.makeCurrent(offscreen)
-                eglCore.destroySurface(displayEglSurface!!)
+            if (released) return@post
+            destroyDisplaySurface()
+            // surfaceDestroyed may already have run for this Surface by the time this task does.
+            if (!surface.isValid) {
+                Log.w(TAG, "Display surface no longer valid, not attached")
+                return@post
             }
-            displayEglSurface = eglCore.createWindowSurface(surface)
+            try {
+                displayEglSurface = eglCore.createWindowSurface(surface)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Display surface attach failed", e)
+                return@post
+            }
             dispW = width
             dispH = height
             lastDisplayRenderTimestampNs = Long.MIN_VALUE
@@ -269,19 +276,28 @@ class GlStreamPipeline(
         }
     }
 
+    /** Returns once the GL thread has stopped drawing to the display Surface, so the caller may let it be destroyed. */
     fun detachDisplaySurface() {
         if (released || initFailed) return
-        glHandler.post {
-            val offscreen = offscreenSurface
-            if (displayEglSurface != null && offscreen != null) {
-                eglCore.makeCurrent(offscreen)
-                eglCore.destroySurface(displayEglSurface!!)
-                displayEglSurface = null
-                dispW = 0
-                dispH = 0
-                lastDisplayRenderTimestampNs = Long.MIN_VALUE
-                Log.i(TAG, "Display surface detached")
-            }
+        try {
+            runOnGlThreadSync("detachDisplaySurface") { destroyDisplaySurface() }
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Display surface detach failed", e)
+        }
+    }
+
+    private fun destroyDisplaySurface() {
+        val display = displayEglSurface ?: return
+        displayEglSurface = null
+        dispW = 0
+        dispH = 0
+        lastDisplayRenderTimestampNs = Long.MIN_VALUE
+        try {
+            offscreenSurface?.let { eglCore.makeCurrent(it) }
+            eglCore.destroySurface(display)
+            Log.i(TAG, "Display surface detached")
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Display surface destroy failed", e)
         }
     }
 
@@ -463,23 +479,29 @@ class GlStreamPipeline(
             displayFrameIntervalNs = displayFrameIntervalWhileEncodingNs,
         )
 
-        if (shouldRenderDisplay) {
-            val displaySurface = displayEglSurface ?: return
-            eglCore.makeCurrent(displaySurface)
-            drawScene(
-                texMatrix,
-                null,
-                overlayVersion,
-                dispW,
-                dispH,
-                rotation,
-                mirror = mirrorPreview && !external,
-                drawSource = drawSource,
-            )
-            if (!eglCore.swapBuffers(displaySurface)) {
-                framesDropped.incrementAndGet()
-            } else {
-                lastDisplayRenderTimestampNs = frameTimestampNs
+        val displaySurface = displayEglSurface
+        if (shouldRenderDisplay && displaySurface != null) {
+            try {
+                eglCore.makeCurrent(displaySurface)
+                drawScene(
+                    texMatrix,
+                    null,
+                    overlayVersion,
+                    dispW,
+                    dispH,
+                    rotation,
+                    mirror = mirrorPreview && !external,
+                    drawSource = drawSource,
+                )
+                if (!eglCore.swapBuffers(displaySurface)) {
+                    framesDropped.incrementAndGet()
+                } else {
+                    lastDisplayRenderTimestampNs = frameTimestampNs
+                }
+            } catch (e: RuntimeException) {
+                // The preview's Surface can go away under us; the stream must keep running without it.
+                Log.w(TAG, "Display render failed, dropping the preview surface", e)
+                destroyDisplaySurface()
             }
         }
 
