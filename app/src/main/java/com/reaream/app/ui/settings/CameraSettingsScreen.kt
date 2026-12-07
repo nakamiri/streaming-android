@@ -10,9 +10,11 @@ import androidx.compose.material3.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
@@ -226,6 +228,10 @@ private fun VideoSourceSection(
         },
     )
 
+    // Above the return: the save on leaving runs after the composition that drops this section.
+    val latestCamera by rememberUpdatedState(camera)
+    val latestOnUpdate by rememberUpdatedState(onUpdate)
+
     if (camera.videoSource != VideoSourceMode.RTMP_RECEIVE) return
 
     val focusManager = LocalFocusManager.current
@@ -233,10 +239,18 @@ private fun VideoSourceSection(
     var portText by remember(camera.rtmpReceivePort) { mutableStateOf(camera.rtmpReceivePort.toString()) }
     val parsedPort = portText.toIntOrNull()
     val portValid = parsedPort != null && parsedPort in IngestAddresses.MIN_PORT..IngestAddresses.MAX_PORT
+    // Focus loss and leaving can both fire before the saved port comes back, so the same port is sent once.
+    val sentPort = remember { intArrayOf(0) }
     // Saving restarts the receive server, so the port is saved once typing ends, not on each digit.
     val commitPort = {
-        if (portValid && parsedPort != camera.rtmpReceivePort) onUpdate(camera.copy(rtmpReceivePort = parsedPort!!))
+        val current = latestCamera
+        if (portValid && parsedPort != current.rtmpReceivePort && parsedPort != sentPort[0]) {
+            sentPort[0] = parsedPort!!
+            latestOnUpdate(current.copy(rtmpReceivePort = parsedPort))
+        }
     }
+    val latestCommitPort by rememberUpdatedState(commitPort)
+    DisposableEffect(Unit) { onDispose { latestCommitPort() } }
     var portFocused by remember { mutableStateOf(false) }
     ListItem(
         headlineContent = { Text("RTMP Receive Port") },
@@ -252,10 +266,7 @@ private fun VideoSourceSection(
                     singleLine = true,
                     isError = !portValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        commitPort()
-                        focusManager.clearFocus()
-                    }),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     supportingText = {
                         Text("${IngestAddresses.MIN_PORT}-${IngestAddresses.MAX_PORT} (default ${IngestAddresses.DEFAULT_PORT})")
                     },

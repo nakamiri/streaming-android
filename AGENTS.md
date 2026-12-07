@@ -290,7 +290,7 @@ ffmpeg -listen 1 -i rtmp://0.0.0.0:1935/stream/test -c copy -f null -
 #    Audio Source が Microphone のときは自動で RTMP に切り替わる
 # 2. 画面中央のパネルに表示される受信 URL を確認する
 #    既定のポートは 1935（Settings > Camera > RTMP Receive Port で変更可）
-#    ポートは入力を確定したとき（キーボードの完了か、欄から離れたとき）に保存し、受信サーバーをそのポートで開き直す
+#    ポートは入力を確定したとき（キーボードの完了、欄から離れたとき、画面を閉じたとき）に保存し、受信サーバーをそのポートで開き直す
 #    app 名とストリームキーは何でも受け付ける
 # 3. 端末と同じネットワークのホストから送信する
 ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -c:v libx264 -g 60 -c:a aac -f flv rtmp://<端末のIP>:1935/live/stream
