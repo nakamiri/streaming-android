@@ -1,6 +1,7 @@
 package com.reaream.app.ui.settings
 
 import com.reaream.app.data.BroadcastsApi
+import com.reaream.app.data.NewBroadcast
 import com.reaream.app.data.YouTubeApiClient
 import kotlinx.coroutines.CancellationException
 import com.reaream.app.data.YouTubeApiClient.BroadcastInfo
@@ -37,9 +38,10 @@ class BroadcastList(private val api: BroadcastsApi) {
     val isBusy: Boolean
         get() = _state.value.let { it.loading || it.loadingMore || it.busyId != null }
 
-    suspend fun refresh() {
+    /** [keepActionError] keeps the message of the operation that asked for this reload. */
+    suspend fun refresh(keepActionError: Boolean = false) {
         if (isBusy) return
-        _state.update { it.copy(loading = true, loadError = null) }
+        _state.update { it.copy(loading = true, loadError = null, actionError = if (keepActionError) it.actionError else null) }
         val live: Result<List<BroadcastInfo>>
         val upcoming: Result<List<BroadcastInfo>>
         val completed: Result<YouTubeApiClient.BroadcastPage>
@@ -102,9 +104,18 @@ class BroadcastList(private val api: BroadcastsApi) {
         }
     }
 
-    /** Ends a live or testing broadcast. True when YouTube accepted it. */
-    suspend fun end(id: String): Boolean = act(id) { api.transitionBroadcast(id, "complete") }.also { done ->
-        if (done) {
+    /** Creates a broadcast with a stream bound to it, then reloads so it shows where YouTube files it. */
+    suspend fun create(new: NewBroadcast): Boolean {
+        val done = act(CREATING) { api.createBoundBroadcast(new).map { } }
+        // A half-made broadcast exists on YouTube too, so the list is reloaded either way.
+        refresh(keepActionError = true)
+        return done
+    }
+
+    /** Ends a live broadcast. True when it has ended, by this call or otherwise. */
+    suspend fun end(id: String): Boolean {
+        val ran = !isBusy
+        if (act(id) { api.transitionBroadcast(id, "complete") }) {
             _state.update {
                 val ended = (it.live + it.upcoming).firstOrNull { b -> b.id == id }
                     ?.copy(status = "complete", actualEnd = Instant.now().toString())
@@ -114,7 +125,16 @@ class BroadcastList(private val api: BroadcastsApi) {
                     completed = listOfNotNull(ended) + it.completed,
                 )
             }
+            return true
         }
+        if (!ran) return false
+        // Stopping the stream in the app may have ended it meanwhile; YouTube then refuses this transition.
+        refresh(keepActionError = true)
+        val endedElsewhere = _state.value.let { s ->
+            s.loadError == null && (s.live + s.upcoming).none { it.id == id }
+        }
+        if (endedElsewhere) _state.update { it.copy(actionError = null) }
+        return endedElsewhere
     }
 
     /** Deletes a broadcast. True when YouTube accepted it. */
@@ -145,15 +165,20 @@ class BroadcastList(private val api: BroadcastsApi) {
 
     /** One operation at a time, and none while a list loads: anything started meanwhile is refused. */
     private suspend fun act(id: String, call: suspend () -> Result<Unit>): Boolean {
-        if (isBusy) return false
+        if (isBusy) {
+            _state.update { it.copy(actionError = "ほかの処理が終わってから、もう一度操作してください") }
+            return false
+        }
         _state.update { it.copy(busyId = id, actionError = null) }
         val result = call()
         _state.update { it.copy(busyId = null, actionError = result.exceptionOrNull()?.let { e -> e.message ?: "操作に失敗しました" }) }
         return result.isSuccess
     }
 
-    private companion object {
-        const val MAX_PAGES = 10
+    companion object {
+        private const val MAX_PAGES = 10
+        /** [State.busyId] while a broadcast is being created. */
+        const val CREATING = "\u0000creating"
     }
 }
 

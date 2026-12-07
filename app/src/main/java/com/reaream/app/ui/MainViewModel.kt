@@ -300,11 +300,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _youtubeSetupError.value = null
             Log.d(TAG, "Starting YouTube OAuth streaming, existingBroadcast=$existingBroadcastId")
 
-            val resolutionStr = when (config.resolution) {
-                Resolution.HD_720 -> "720p"
-                Resolution.HD_1080 -> "1080p"
-                Resolution.UHD_4K -> "2160p"
-            }
+            val resolutionStr = com.reaream.app.data.youtubeResolution(config.resolution)
 
             val title = config.youtubeBroadcastTitle.ifBlank { "Live Stream" }
 

@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.reaream.app.data.model.AuthType
 import com.reaream.app.data.model.StreamConfig
 import com.reaream.app.data.model.VideoSourceMode
 import com.reaream.app.ui.settings.*
@@ -137,6 +138,10 @@ fun ReareamApp(
             is Screen.YouTubeBroadcasts -> YouTubeBroadcastsScreen(
                 list = broadcastList,
                 account = youtubeAccount,
+                template = settings.streams.getOrNull(settings.selectedStreamIndex)
+                    ?.takeIf { it.authType == AuthType.YOUTUBE_OAUTH }
+                    ?: settings.streams.firstOrNull { it.authType == AuthType.YOUTUBE_OAUTH }
+                    ?: StreamConfig(name = "YouTube", authType = AuthType.YOUTUBE_OAUTH),
                 // A paused broadcast can be ended or deleted from the list; one being streamed to cannot.
                 inUseBroadcastId = youtubeBroadcastId.takeIf { live },
                 startPending = startPending,

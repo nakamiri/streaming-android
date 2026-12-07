@@ -6,6 +6,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -18,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.reaream.app.data.YouTubeAccount
 import com.reaream.app.data.YouTubeApiClient.BroadcastInfo
 import com.reaream.app.data.broadcastStatusLabel
+import com.reaream.app.data.model.StreamConfig
 import com.reaream.app.data.model.YouTubePrivacy
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -32,6 +34,8 @@ import kotlinx.coroutines.withContext
 fun YouTubeBroadcastsScreen(
     list: BroadcastList,
     account: YouTubeAccount?,
+    /** The stream whose quality and start settings a new broadcast takes. */
+    template: StreamConfig,
     inUseBroadcastId: String?,
     startPending: Boolean,
     onBack: () -> Unit,
@@ -40,8 +44,10 @@ fun YouTubeBroadcastsScreen(
 ) {
     val state by list.state.collectAsState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(list) { if (account != null) list.refresh() }
+    // An operation that failed while the screen was away still shows its message on return.
+    LaunchedEffect(list) { if (account != null) list.refresh(keepActionError = true) }
 
+    var creating by remember { mutableStateOf(false) }
     var privacyTarget by remember { mutableStateOf<BroadcastInfo?>(null) }
     var endTarget by remember { mutableStateOf<BroadcastInfo?>(null) }
     var deleteTarget by remember { mutableStateOf<BroadcastInfo?>(null) }
@@ -57,6 +63,9 @@ fun YouTubeBroadcastsScreen(
                 },
                 actions = {
                     val idle = !state.loading && !state.loadingMore && state.busyId == null
+                    IconButton(onClick = { creating = true }, enabled = account != null && idle) {
+                        Icon(Icons.Filled.Add, contentDescription = "配信枠を作成")
+                    }
                     IconButton(onClick = { scope.launch { list.refresh() } }, enabled = account != null && idle) {
                         Icon(Icons.Filled.Refresh, contentDescription = "再読み込み")
                     }
@@ -77,6 +86,7 @@ fun YouTubeBroadcastsScreen(
             if (state.loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             state.loadError?.let { Note("一覧を取得できませんでした: $it", error = true) }
             state.actionError?.let { Note("操作に失敗しました: $it", error = true) }
+            if (state.busyId == BroadcastList.CREATING) Note("配信枠を作成しています…")
             if (startPending) Note("配信の開始処理中は、配信枠の終了と削除はできません。")
 
             @Composable
@@ -120,6 +130,16 @@ fun YouTubeBroadcastsScreen(
         }
     }
 
+    if (creating) {
+        NewBroadcastDialog(
+            template = template,
+            onDismiss = { creating = false },
+            onCreate = { new ->
+                creating = false
+                scope.launch { withContext(NonCancellable) { list.create(new) } }
+            },
+        )
+    }
     privacyTarget?.let { target ->
         PrivacyDialog(
             broadcast = target,

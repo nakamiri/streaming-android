@@ -1,6 +1,7 @@
 package com.reaream.app.ui.settings
 
 import com.reaream.app.data.BroadcastsApi
+import com.reaream.app.data.NewBroadcast
 import com.reaream.app.data.YouTubeApiClient.BroadcastInfo
 import com.reaream.app.data.YouTubeApiClient.BroadcastPage
 import com.reaream.app.data.model.YouTubePrivacy
@@ -44,6 +45,11 @@ class BroadcastListTest {
 
         override suspend fun transitionBroadcast(broadcastId: String, status: String): Result<Unit> = action("transition $broadcastId $status")
         override suspend fun deleteBroadcast(broadcastId: String): Result<Unit> = action("delete $broadcastId")
+        var created: NewBroadcast? = null
+        override suspend fun createBoundBroadcast(new: NewBroadcast): Result<String> {
+            created = new
+            return action("create ${new.title}").map { "n1" }
+        }
         override suspend fun setBroadcastPrivacy(broadcastId: String, privacy: YouTubePrivacy): Result<Unit> =
             action("privacy $broadcastId ${privacy.apiValue}")
 
@@ -132,6 +138,31 @@ class BroadcastListTest {
     }
 
     @Test
+    fun `an end refused because the broadcast already ended shows it ended without an error`() = runTest {
+        list.refresh()
+        api.actionResult = Result.failure(Exception("invalidTransition"))
+        api.page("active")
+        api.page("completed", "l1", "c1", "c2", next = "p2")
+
+        assertTrue(list.end("l1"))
+
+        assertEquals(emptyList<String>(), list.state.value.live.map { it.id })
+        assertEquals("l1", list.state.value.completed.first().id)
+        assertNull(list.state.value.actionError)
+    }
+
+    @Test
+    fun `an end YouTube refuses for a broadcast still live reports the error`() = runTest {
+        list.refresh()
+        api.actionResult = Result.failure(Exception("forbidden"))
+
+        assertFalse(list.end("l1"))
+
+        assertEquals(listOf("l1"), list.state.value.live.map { it.id })
+        assertEquals("forbidden", list.state.value.actionError)
+    }
+
+    @Test
     fun `an operation YouTube refuses changes nothing and reports the error`() = runTest {
         list.refresh()
         api.actionResult = Result.failure(Exception("forbidden"))
@@ -154,6 +185,7 @@ class BroadcastListTest {
         assertEquals("u1", list.state.value.busyId)
 
         assertFalse(list.delete("u2"))
+        assertNotNull(list.state.value.actionError)
 
         gate.complete(Unit)
         first.join()
@@ -260,5 +292,43 @@ class BroadcastListTest {
         api.listGate = null
         list.refresh()
         assertEquals(listOf("u1", "u2"), list.state.value.upcoming.map { it.id })
+    }
+
+    private val new = NewBroadcast("Next", YouTubePrivacy.UNLISTED, null, "1080p", 30, "normal", true, true)
+
+    @Test
+    fun `a created broadcast shows after the reload that follows`() = runTest {
+        list.refresh()
+        api.page("upcoming", "u1", "u2", "n1")
+
+        assertTrue(list.create(new))
+
+        assertEquals(new, api.created)
+        assertEquals(listOf("u1", "u2", "n1"), list.state.value.upcoming.map { it.id })
+        assertNull(list.state.value.busyId)
+    }
+
+    @Test
+    fun `a creation YouTube refuses still reloads and reports the error`() = runTest {
+        list.refresh()
+        api.actionResult = Result.failure(Exception("quota"))
+
+        assertFalse(list.create(new))
+
+        assertEquals("quota", list.state.value.actionError)
+        assertEquals(2, api.calls.count { it == "list upcoming null" })
+    }
+
+    @Test
+    fun `a reload clears the message of a failed operation but not the one it follows`() = runTest {
+        list.refresh()
+        api.actionResult = Result.failure(Exception("forbidden"))
+        list.delete("u1")
+
+        assertFalse(list.create(NewBroadcast("N", YouTubePrivacy.UNLISTED, null, "1080p", 30, "normal", true, true)))
+        assertEquals("forbidden", list.state.value.actionError)
+
+        list.refresh()
+        assertNull(list.state.value.actionError)
     }
 }

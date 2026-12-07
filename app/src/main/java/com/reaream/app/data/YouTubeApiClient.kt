@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaType
 import com.reaream.app.data.model.StreamConfig
+import com.reaream.app.data.model.Resolution
 import com.reaream.app.data.model.YouTubePrivacy
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -54,14 +55,47 @@ fun broadcastStatusLabel(status: String): String = when (status) {
     else -> status
 }
 
+/** A broadcast to create with a stream bound to it, so the app can start it later. */
+data class NewBroadcast(
+    val title: String,
+    val privacy: YouTubePrivacy,
+    /** Null starts the schedule now. */
+    val scheduledStart: java.time.Instant?,
+    /** "720p", "1080p" or "2160p". */
+    val resolution: String,
+    val fps: Int,
+    val latency: String,
+    val autoStart: Boolean,
+    val autoStop: Boolean,
+    val description: String = "",
+    /** Viewers can pause and rewind while it is live. */
+    val enableDvr: Boolean = true,
+    val enableEmbed: Boolean = true,
+    /** YouTube accepts this only when the broadcast is created. */
+    val madeForKids: Boolean = false,
+)
+
+/** The resolution name YouTube's stream settings use for [resolution]. */
+fun youtubeResolution(resolution: Resolution): String = when (resolution) {
+    Resolution.HD_720 -> "720p"
+    Resolution.HD_1080 -> "1080p"
+    Resolution.UHD_4K -> "2160p"
+}
+
 /** What the broadcast list screen needs from YouTube. */
 interface BroadcastsApi {
+    /** Creates the broadcast and binds a new stream to it; the result is the broadcast's id. */
+    suspend fun createBoundBroadcast(new: NewBroadcast): Result<String>
     /** [broadcastStatus] is "active", "upcoming" or "completed". */
     suspend fun listBroadcastPage(broadcastStatus: String, pageToken: String? = null): Result<YouTubeApiClient.BroadcastPage>
     suspend fun transitionBroadcast(broadcastId: String, status: String): Result<Unit>
     suspend fun deleteBroadcast(broadcastId: String): Result<Unit>
     suspend fun setBroadcastPrivacy(broadcastId: String, privacy: YouTubePrivacy): Result<Unit>
 }
+
+/** The broadcast was created but no stream could be bound to it, so the app cannot start it. */
+class BroadcastPartlyCreatedException(val broadcastId: String, cause: Throwable) :
+    Exception("配信枠は作成されましたが、ストリームを紐づけられませんでした: ${cause.message}", cause)
 
 /** The broadcast exists but cannot take a stream from this app: it has no stream bound, or that stream is gone. */
 class BroadcastNotUsableException(message: String) : Exception(message)
@@ -168,6 +202,22 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) : Broadcasts
         parseBroadcastPage(execute(request))
     }
 
+    override suspend fun createBoundBroadcast(new: NewBroadcast): Result<String> {
+        val broadcastId = createBroadcast(
+            new.title, new.privacy.apiValue, new.latency, new.autoStart, new.autoStop, new.scheduledStart,
+            new.description, new.enableDvr, new.enableEmbed, new.madeForKids,
+        ).getOrElse { return Result.failure(it) }
+        val stream = createStream(new.title, new.resolution, new.fps).getOrElse {
+            return Result.failure(BroadcastPartlyCreatedException(broadcastId, it))
+        }
+        bindBroadcast(broadcastId, stream.streamId).getOrElse {
+            // Nothing else uses the stream made for this broadcast.
+            deleteStream(stream.streamId).onFailure { e -> Log.w(TAG, "Unbound stream left: ${e.message}") }
+            return Result.failure(BroadcastPartlyCreatedException(broadcastId, it))
+        }
+        return Result.success(broadcastId)
+    }
+
     override suspend fun deleteBroadcast(broadcastId: String): Result<Unit> = apiCall {
         val token = getToken()
         val request = Request.Builder()
@@ -201,21 +251,29 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) : Broadcasts
         latencyPreference: String = "normal",
         enableAutoStart: Boolean = true,
         enableAutoStop: Boolean = true,
+        scheduledStart: java.time.Instant? = null,
+        description: String = "",
+        enableDvr: Boolean = true,
+        enableEmbed: Boolean = true,
+        madeForKids: Boolean = false,
     ): Result<String> = apiCall {
         val token = getToken()
         val requestBody = buildJsonObject {
             put("snippet", buildJsonObject {
                 put("title", title)
-                put("scheduledStartTime", java.time.Instant.now().toString())
+                if (description.isNotBlank()) put("description", description)
+                put("scheduledStartTime", (scheduledStart ?: java.time.Instant.now()).toString())
             })
             put("status", buildJsonObject {
                 put("privacyStatus", privacyStatus)
-                put("selfDeclaredMadeForKids", JsonPrimitive(false))
+                put("selfDeclaredMadeForKids", JsonPrimitive(madeForKids))
             })
             put("contentDetails", buildJsonObject {
                 put("latencyPreference", latencyPreference)
                 put("enableAutoStart", JsonPrimitive(enableAutoStart))
                 put("enableAutoStop", JsonPrimitive(enableAutoStop))
+                put("enableDvr", JsonPrimitive(enableDvr))
+                put("enableEmbed", JsonPrimitive(enableEmbed))
             })
         }.toString()
 
@@ -268,6 +326,17 @@ class YouTubeApiClient(private val authManager: YouTubeAuthManager) : Broadcasts
             .build()
 
         execute(request)
+    }
+
+    suspend fun deleteStream(streamId: String): Result<Unit> = apiCall {
+        val token = getToken()
+        val request = Request.Builder()
+            .url("$BASE_URL/liveStreams?id=$streamId")
+            .addHeader("Authorization", "Bearer $token")
+            .delete()
+            .build()
+
+        executeWithoutBody(request)
     }
 
     override suspend fun transitionBroadcast(broadcastId: String, status: String): Result<Unit> = apiCall {
