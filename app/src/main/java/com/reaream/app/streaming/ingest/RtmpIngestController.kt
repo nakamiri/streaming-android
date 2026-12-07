@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.net.Inet4Address
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import java.net.NetworkInterface
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -64,7 +66,7 @@ class RtmpIngestController internal constructor(
     constructor(
         videoSink: IngestVideoSink,
         onPcm: (ByteArray) -> Unit,
-        addressProvider: () -> List<IngestAddresses.InterfaceAddress> = ::systemInterfaceAddresses,
+        addressProvider: () -> List<IngestAddresses.InterfaceAddress>,
     ) : this(
         videoSink = videoSink,
         onPcm = onPcm,
@@ -467,16 +469,35 @@ class RtmpIngestController internal constructor(
     }
 }
 
-fun systemInterfaceAddresses(): List<IngestAddresses.InterfaceAddress> =
-    NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+fun systemInterfaceAddresses(connectivity: ConnectivityManager?): List<IngestAddresses.InterfaceAddress> {
+    val wifiClients = wifiClientInterfaces(connectivity)
+    return NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         .filter { runCatching { it.isUp }.getOrDefault(false) }
         .flatMap { networkInterface ->
             networkInterface.inetAddresses.toList()
                 .filterIsInstance<Inet4Address>()
                 .mapNotNull { address ->
-                    address.hostAddress?.let { IngestAddresses.InterfaceAddress(networkInterface.name, it) }
+                    address.hostAddress?.let {
+                        IngestAddresses.InterfaceAddress(networkInterface.name, it, networkInterface.name in wifiClients)
+                    }
                 }
         }
+}
+
+/** Interfaces of the Wi-Fi networks the phone is connected to, as opposed to the one it hosts. */
+@Suppress("DEPRECATION") // allNetworks: the callback API would need a registration for a one-off query.
+private fun wifiClientInterfaces(connectivity: ConnectivityManager?): Set<String> =
+    runCatching {
+        connectivity?.allNetworks.orEmpty()
+            .filter { network ->
+                val caps = connectivity?.getNetworkCapabilities(network) ?: return@filter false
+                // The hosted hotspot is listed as a Wi-Fi network too, but one without internet access.
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+            .mapNotNull { connectivity?.getLinkProperties(it)?.interfaceName }
+            .toSet()
+    }.getOrDefault(emptySet())
 
 /** Logging seam so the controller runs in plain JVM unit tests. */
 internal interface IngestLogger {

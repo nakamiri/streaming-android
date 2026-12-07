@@ -157,6 +157,18 @@ class IngestSupportTest {
     }
 
     @Test
+    fun `a hotspot on another wlan comes before the Wi-Fi connection`() {
+        val ranked = IngestAddresses.rankReceiveAddresses(
+            listOf(
+                IngestAddresses.InterfaceAddress("wlan0", "192.168.11.115", isWifiClient = true),
+                IngestAddresses.InterfaceAddress("wlan2", "10.96.219.37"),
+            ),
+        )
+
+        assertEquals(listOf("10.96.219.37", "192.168.11.115"), ranked)
+    }
+
+    @Test
     fun `receive URL uses live app and default stream key`() {
         assertEquals("rtmp://192.168.43.1:1935/live/stream", IngestAddresses.buildUrl("192.168.43.1", 1935))
         assertEquals(IngestAddresses.MIN_PORT, IngestAddresses.clampPort(80))
