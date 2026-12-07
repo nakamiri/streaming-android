@@ -3,6 +3,7 @@ package com.reaream.app.ui
 import com.reaream.app.data.model.DjiSettings
 import com.reaream.app.dji.DjiImageStabilization
 import com.reaream.app.dji.DjiModel
+import com.reaream.app.dji.DjiResolution
 import com.reaream.app.dji.DjiVideoCodec
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -31,5 +32,16 @@ class DjiStartRequestTest {
         assertEquals(30, request.fps)
         assertEquals(DjiImageStabilization.ROCK_STEADY, request.imageStabilization)
         assertEquals("pw", request.wifiPassword)
+    }
+
+    @Test
+    fun `automatic bitrate follows the resolution and a chosen one is kept`() {
+        val auto = chosen.copy(model = DjiModel.OSMO_ACTION_4)
+        assertEquals(10_000, djiStartRequest(auto, "pw", "rtmp://h/a/b").bitrateKbps)
+        assertEquals(
+            6_000,
+            djiStartRequest(auto.copy(resolution = DjiResolution.R720P), "pw", "rtmp://h/a/b").bitrateKbps,
+        )
+        assertEquals(16_000, djiStartRequest(auto.copy(bitrateKbps = 16_000), "pw", "rtmp://h/a/b").bitrateKbps)
     }
 }

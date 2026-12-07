@@ -223,7 +223,8 @@ data class DjiSettings(
     val wifiSsid: String = "",
     val resolution: DjiResolution = DjiResolution.R1080P,
     val fps: Int = DjiChoices.DEFAULT_FPS,
-    val bitrateKbps: Int = DjiChoices.DEFAULT_BITRATE_KBPS,
+    /** Null picks one for the resolution. */
+    val bitrateKbps: Int? = null,
     val videoCodec: DjiVideoCodec = DjiVideoCodec.H265,
     val imageStabilization: DjiImageStabilization = DjiImageStabilization.OFF,
     /** Networks the camera has streamed over, newest first: the phone's hotspot name cannot be read, only remembered. */

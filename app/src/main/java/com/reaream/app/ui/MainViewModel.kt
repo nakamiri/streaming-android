@@ -990,7 +990,7 @@ internal fun djiStartRequest(dji: DjiSettings, wifiPassword: String, rtmpUrl: St
     rtmpUrl = rtmpUrl,
     resolution = dji.resolution,
     fps = if (dji.model.hasFps) dji.fps else DjiChoices.DEFAULT_FPS,
-    bitrateKbps = dji.bitrateKbps,
+    bitrateKbps = dji.bitrateKbps ?: DjiChoices.autoBitrateKbps(dji.resolution),
     videoCodec = if (dji.model.hasVideoCodec) dji.videoCodec else DjiVideoCodec.H265,
     imageStabilization = if (dji.model.hasImageStabilization) dji.imageStabilization else DjiImageStabilization.OFF,
 )

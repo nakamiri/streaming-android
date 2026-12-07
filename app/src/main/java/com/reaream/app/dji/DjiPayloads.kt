@@ -77,7 +77,13 @@ enum class DjiVideoCodec(val displayName: String, internal val djiName: String, 
 object DjiChoices {
     val bitratesKbps = listOf(20_000, 16_000, 12_000, 10_000, 8_000, 6_000, 4_000, 2_000)
     val fpsValues = listOf(25, 30)
-    const val DEFAULT_BITRATE_KBPS = 6_000
+
+    /** Enough for the phone's second encode to lose little, without stalling on a weak hotspot. */
+    fun autoBitrateKbps(resolution: DjiResolution): Int = when (resolution) {
+        DjiResolution.R1080P -> 10_000
+        DjiResolution.R720P -> 6_000
+        DjiResolution.R480P -> 4_000
+    }
     const val DEFAULT_FPS = 30
 }
 

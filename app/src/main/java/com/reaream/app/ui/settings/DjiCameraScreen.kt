@@ -427,7 +427,10 @@ private fun VideoSection(dji: DjiSettings, onUpdate: ((DjiSettings) -> DjiSettin
     ChoiceRow("解像度", DjiResolution.entries, dji.resolution, { it.displayName }) {
         onUpdate { d -> d.copy(resolution = it) }
     }
-    ChoiceRow("ビットレート", DjiChoices.bitratesKbps, dji.bitrateKbps, { "${it / 1000} Mbps" }) {
+    val autoMbps = DjiChoices.autoBitrateKbps(dji.resolution) / 1000
+    val bitrates: List<Int?> = listOf(null) + DjiChoices.bitratesKbps
+    val bitrateLabel: (Int?) -> String = { if (it == null) "自動（$autoMbps Mbps）" else "${it / 1000} Mbps" }
+    ChoiceRow("ビットレート", bitrates, dji.bitrateKbps, bitrateLabel) {
         onUpdate { d -> d.copy(bitrateKbps = it) }
     }
     if (dji.model.hasFps) {
