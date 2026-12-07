@@ -138,6 +138,9 @@ fun StreamWizardScreen(
             val success = youtubeAuthManager?.handleRedirect(uri) == true
             if (success) {
                 authError = null
+                // Broadcasts listed so far may belong to the account that was just replaced.
+                existingBroadcasts = emptyList()
+                selectedBroadcastId = null
             } else {
                 authError = "認証に失敗しました。再試行してください。"
             }
@@ -308,8 +311,7 @@ fun StreamWizardScreen(
                         onSelect = { p ->
                             platform = p
                             url = p.defaultUrl
-                            // Reset OAuth state when switching platforms
-                            if (p != Platform.YOUTUBE) useOAuth = false
+                            useOAuth = false
                         },
                     )
                     1 -> {
@@ -320,15 +322,11 @@ fun StreamWizardScreen(
                                 authError = authError,
                                 isAuthenticating = isAuthenticating,
                                 accountLocked = accountLocked,
+                                // No sign-out first: cancelling in the browser must leave the current account linked.
                                 onSignIn = {
                                     activity?.let { youtubeAuthManager?.launchAuthFlow(it) }
                                 },
-                                onSignOut = {
-                                    youtubeAuthManager?.signOut()
-                                    // Broadcasts listed so far belong to the account being left.
-                                    existingBroadcasts = emptyList()
-                                    selectedBroadcastId = null
-                                },
+                                onUseStreamKey = { useOAuth = false },
                             )
                         } else if (platform == Platform.YOUTUBE) {
                             YouTubeConnectionStep(
@@ -753,7 +751,7 @@ private fun YouTubeAuthStep(
     authError: String?,
     isAuthenticating: Boolean,
     onSignIn: () -> Unit,
-    onSignOut: () -> Unit,
+    onUseStreamKey: () -> Unit,
     accountLocked: Boolean = false,
 ) {
     Column(
@@ -808,7 +806,7 @@ private fun YouTubeAuthStep(
                             )
                         }
                     }
-                    TextButton(onClick = onSignOut, enabled = !accountLocked) {
+                    TextButton(onClick = onSignIn, enabled = !accountLocked && !isAuthenticating) {
                         Text("アカウント切替")
                     }
                 }
@@ -840,14 +838,18 @@ private fun YouTubeAuthStep(
                     Text("Google アカウントでログイン")
                 }
             }
+        }
 
-            if (authError != null) {
-                Text(
-                    authError,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+        if (authError != null) {
+            Text(
+                authError,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+
+        TextButton(onClick = onUseStreamKey) {
+            Text("ストリームキーで接続する")
         }
     }
 }
