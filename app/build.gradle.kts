@@ -18,6 +18,8 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Each device test starts from cleared app data, not from what earlier tests saved.
+        testInstrumentationRunnerArguments["clearPackageData"] = "true"
 
         // YouTube OAuth: read client ID from local.properties
         val localPropsFile = rootProject.file("local.properties")
@@ -39,6 +41,8 @@ android {
         buildConfigField("String", "YOUTUBE_CLIENT_ID", "\"$ytClientId\"")
         buildConfigField("String", "YOUTUBE_CLIENT_SECRET", "\"$ytClientSecret\"")
     }
+    // clearPackageData above needs the orchestrator, which runs each device test in its own process.
+    testOptions.execution = "ANDROIDX_TEST_ORCHESTRATOR"
 
     signingConfigs {
         create("release") {
@@ -121,6 +125,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestUtil(libs.androidx.test.orchestrator)
     debugImplementation(libs.compose.ui.test.manifest)
 }
 
