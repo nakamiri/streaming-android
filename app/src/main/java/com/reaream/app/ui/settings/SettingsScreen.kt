@@ -69,6 +69,12 @@ fun SettingsScreen(
                     subtitle = "Microphone and audio settings",
                     onClick = { onNavigate(Screen.AudioSettings) },
                 )
+                SettingsItem(
+                    icon = Icons.Filled.Bluetooth,
+                    title = "DJI カメラ",
+                    subtitle = "Osmo Action などに Bluetooth で RTMP 配信を指示",
+                    onClick = { onNavigate(Screen.DjiCamera) },
+                )
             }
 
             SettingsSection("Interface") {
@@ -89,6 +95,15 @@ fun SettingsScreen(
                     title = "Widgets",
                     subtitle = "Clock, location overlays on stream",
                     onClick = { onNavigate(Screen.WidgetSettings) },
+                )
+            }
+
+            SettingsSection("About") {
+                SettingsItem(
+                    icon = Icons.Filled.Description,
+                    title = "オープンソースライセンス",
+                    subtitle = "このアプリに取り込んだコードのライセンス",
+                    onClick = { onNavigate(Screen.Licenses) },
                 )
             }
         }

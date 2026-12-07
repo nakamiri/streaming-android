@@ -36,6 +36,9 @@ fun ReareamApp(
     val stopConfirmVisible by viewModel.stopConfirmVisible.collectAsStateWithLifecycle()
     val screenBlackoutEnabled by viewModel.screenBlackoutEnabled.collectAsStateWithLifecycle()
     val rtmpIngestStatus by viewModel.rtmpIngestStatus.collectAsStateWithLifecycle()
+    val djiStatus by viewModel.djiController.status.collectAsStateWithLifecycle()
+    val djiDiscovered by viewModel.djiController.discovered.collectAsStateWithLifecycle()
+    val djiDiscovering by viewModel.djiController.discovering.collectAsStateWithLifecycle()
     val youtubeAccount by viewModel.youtubeAuthManager.account.collectAsStateWithLifecycle()
 
     // A new sign-in has no channel name yet; every screen shows the one fetched here.
@@ -149,6 +152,25 @@ fun ReareamApp(
                 onBroadcastEnded = viewModel::onBroadcastEndedFromList,
                 onBroadcastDeleted = viewModel::onBroadcastDeletedFromList,
             )
+
+            is Screen.DjiCamera -> DjiCameraScreen(
+                dji = settings.dji,
+                status = djiStatus,
+                discovered = djiDiscovered,
+                discovering = djiDiscovering,
+                receivesRtmp = settings.camera.videoSource == VideoSourceMode.RTMP_RECEIVE,
+                receiveUrls = rtmpIngestStatus.urls,
+                initialWifiPassword = viewModel::djiWifiPassword,
+                onUpdate = viewModel::updateDjiSettings,
+                onWifiPasswordChange = viewModel::setDjiWifiPassword,
+                onStartDiscovery = viewModel.djiController::startDiscovery,
+                onStopDiscovery = viewModel.djiController::stopDiscovery,
+                onStart = viewModel::startDjiCamera,
+                onStop = viewModel::stopDjiCamera,
+                onBack = viewModel::navigateBack,
+            )
+
+            is Screen.Licenses -> LicensesScreen(onBack = viewModel::navigateBack)
 
             is Screen.StreamSettings -> StreamSettingsScreen(
                 settings = settings,

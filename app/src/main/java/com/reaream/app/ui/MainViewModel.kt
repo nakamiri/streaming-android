@@ -25,6 +25,13 @@ import com.reaream.app.streaming.ingest.IngestVideoSink
 import com.reaream.app.streaming.ingest.RtmpIngestController
 import com.reaream.app.streaming.ingest.RtmpIngestStatus
 import com.reaream.app.streaming.ingest.systemInterfaceAddresses
+import com.reaream.app.data.DjiSecrets
+import com.reaream.app.data.model.DjiSettings
+import com.reaream.app.dji.DjiCameraController
+import com.reaream.app.dji.DjiChoices
+import com.reaream.app.dji.DjiImageStabilization
+import com.reaream.app.dji.DjiStartRequest
+import com.reaream.app.dji.DjiVideoCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -63,6 +70,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Server start/stop binds sockets and joins threads: keep it off the main thread, in order.
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ingestDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    /** Tells a DJI camera over Bluetooth to stream to the receive server. */
+    val djiController = DjiCameraController(application)
+    private val djiSecrets by lazy { DjiSecrets(application) }
 
     val youtubeAuthManager = YouTubeAuthManager(application)
     val youtubeApiClient = YouTubeApiClient(youtubeAuthManager)
@@ -759,6 +770,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateDjiSettings(dji: DjiSettings) {
+        viewModelScope.launch {
+            settingsRepo.update { it.copy(dji = dji) }
+        }
+    }
+
+    fun djiWifiPassword(): String = djiSecrets.wifiPassword
+
+    fun setDjiWifiPassword(password: String) {
+        djiSecrets.wifiPassword = password
+    }
+
+    /** Has the DJI camera stream to [rtmpUrl], one of the receive server's URLs. */
+    fun startDjiCamera(rtmpUrl: String) {
+        val s = settings.value
+        val address = s.dji.deviceAddress
+        if (s.camera.videoSource != VideoSourceMode.RTMP_RECEIVE || address == null) {
+            Log.w(TAG, "DJI start refused: source ${s.camera.videoSource}, camera chosen ${address != null}")
+            return
+        }
+        djiController.start(address, djiStartRequest(s.dji, djiSecrets.wifiPassword, rtmpUrl))
+    }
+
+    fun stopDjiCamera() = djiController.stop()
+
     fun updateWidgetSettings(widgets: WidgetSettings) {
         viewModelScope.launch {
             settingsRepo.update { it.copy(widgets = widgets) }
@@ -786,6 +822,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         stopStreamingResources()
         rtmpIngest.stop()
+        djiController.stop()
         streamingEngine.release()
         audioCapture.release()
         chatManager.release()
@@ -919,6 +956,8 @@ sealed class Screen {
     data object StreamWizard : Screen()
     data object WidgetSettings : Screen()
     data object YouTubeBroadcasts : Screen()
+    data object DjiCamera : Screen()
+    data object Licenses : Screen()
 }
 
 /**
@@ -926,6 +965,19 @@ sealed class Screen {
  * microphone was selected (and back), so the default setup needs one setting.
  * An explicitly chosen test tone is kept.
  */
+/** Settings the camera has no choice for are sent as Moblin sends them. */
+internal fun djiStartRequest(dji: DjiSettings, wifiPassword: String, rtmpUrl: String) = DjiStartRequest(
+    model = dji.model,
+    wifiSsid = dji.wifiSsid,
+    wifiPassword = wifiPassword,
+    rtmpUrl = rtmpUrl,
+    resolution = dji.resolution,
+    fps = if (dji.model.hasFps) dji.fps else DjiChoices.DEFAULT_FPS,
+    bitrateKbps = dji.bitrateKbps,
+    videoCodec = if (dji.model.hasVideoCodec) dji.videoCodec else DjiVideoCodec.H265,
+    imageStabilization = if (dji.model.hasImageStabilization) dji.imageStabilization else DjiImageStabilization.OFF,
+)
+
 internal fun audioModeAfterVideoSourceChange(
     previousSource: VideoSourceMode,
     newSource: VideoSourceMode,

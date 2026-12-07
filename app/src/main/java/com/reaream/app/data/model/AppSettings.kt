@@ -1,5 +1,10 @@
 package com.reaream.app.data.model
 
+import com.reaream.app.dji.DjiChoices
+import com.reaream.app.dji.DjiImageStabilization
+import com.reaream.app.dji.DjiModel
+import com.reaream.app.dji.DjiResolution
+import com.reaream.app.dji.DjiVideoCodec
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -12,6 +17,7 @@ data class AppSettings(
     val chat: ChatSettings = ChatSettings(),
     val recording: RecordingSettings = RecordingSettings(),
     val widgets: WidgetSettings = WidgetSettings(),
+    val dji: DjiSettings = DjiSettings(),
 ) {
     val currentStream: StreamConfig
         get() = streams.getOrElse(selectedStreamIndex) { StreamConfig() }
@@ -207,3 +213,17 @@ enum class ClockFormat(val pattern: String, val displayName: String) {
     HH_MM_SS("HH:mm:ss", "24時間 (HH:mm:ss)"),
     TWELVE_HOUR("hh:mm a", "12時間 (hh:mm a)"),
 }
+
+/** The DJI camera told over Bluetooth to stream to this phone. The Wi-Fi password is kept in [DjiSecrets]. */
+@Serializable
+data class DjiSettings(
+    val deviceAddress: String? = null,
+    val deviceName: String? = null,
+    val model: DjiModel = DjiModel.UNKNOWN,
+    val wifiSsid: String = "",
+    val resolution: DjiResolution = DjiResolution.R1080P,
+    val fps: Int = DjiChoices.DEFAULT_FPS,
+    val bitrateKbps: Int = DjiChoices.DEFAULT_BITRATE_KBPS,
+    val videoCodec: DjiVideoCodec = DjiVideoCodec.H265,
+    val imageStabilization: DjiImageStabilization = DjiImageStabilization.OFF,
+)
