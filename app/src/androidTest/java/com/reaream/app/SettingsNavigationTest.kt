@@ -43,7 +43,10 @@ class SettingsNavigationTest {
     fun mapWidgetSettingsSectionExists() {
         composeTestRule.onNodeWithContentDescription("Settings").performClick()
         composeTestRule.onNodeWithText("Widgets").performClick()
-        // Verify map section exists
+        // On a slow emulator the widget screen is not there yet when the click returns.
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodesWithText("地図").fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.onNodeWithText("地図").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("地図を表示").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("配信映像にミニマップを表示（位置情報の権限が必要）")
