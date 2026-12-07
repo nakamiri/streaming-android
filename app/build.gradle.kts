@@ -123,3 +123,17 @@ dependencies {
     androidTestImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
 }
+
+// Robolectric would download its Android runtime in the middle of the tests, which fails the whole run when the
+// network blips. Gradle fetches it beforehand, with its retries and cache, and Robolectric only reads the copy.
+val robolectricRuntime: Configuration by configurations.creating { isTransitive = false }
+dependencies { robolectricRuntime(libs.robolectric.android.all) }
+val robolectricRuntimeJars = tasks.register<Sync>("robolectricRuntimeJars") {
+    from(robolectricRuntime)
+    into(layout.buildDirectory.dir("robolectric-runtime"))
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(robolectricRuntimeJars)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricRuntimeJars.get().destinationDir.absolutePath)
+}
