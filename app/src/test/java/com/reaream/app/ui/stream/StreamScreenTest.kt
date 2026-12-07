@@ -6,6 +6,8 @@ import com.reaream.app.data.model.WidgetSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import com.reaream.app.data.model.StreamConfig
+import com.reaream.app.streaming.StreamingEngine
 import org.junit.Test
 
 class StreamScreenTest {
@@ -129,5 +131,23 @@ class StreamScreenTest {
     fun `the scale stays within a usable range`() {
         assertEquals(0.25f, previewWidgetScale(boxWidthPx = 100, frameWidthPx = 3840), 0.0001f)
         assertEquals(2f, previewWidgetScale(boxWidthPx = 2400, frameWidthPx = 640), 0.0001f)
+    }
+
+    @Test
+    fun `the camera keeps the frame rate the stream started with while live`() {
+        val started = StreamConfig(fps = 60)
+        val saved = StreamConfig(fps = 30)
+        val live = StreamingEngine.StreamState(isStreaming = true)
+
+        assertEquals(started, streamForCamera(saved, started, live))
+        assertEquals(started, streamForCamera(saved, started, StreamingEngine.StreamState(isConnecting = true)))
+    }
+
+    @Test
+    fun `the camera follows the saved stream when nothing is live`() {
+        val saved = StreamConfig(fps = 30)
+
+        assertEquals(saved, streamForCamera(saved, StreamConfig(fps = 60), StreamingEngine.StreamState()))
+        assertEquals(saved, streamForCamera(saved, null, StreamingEngine.StreamState(isStreaming = true)))
     }
 }

@@ -61,6 +61,7 @@ import com.reaream.app.camera.getVideoStabilizationSupport
 import com.reaream.app.camera.resolveVideoStabilizationRequest
 import com.reaream.app.data.model.AUDIO_BITRATE_KBPS_LIMITS
 import com.reaream.app.data.model.AppSettings
+import com.reaream.app.data.model.StreamConfig
 import com.reaream.app.data.model.AudioInputMode
 import com.reaream.app.data.model.Resolution
 import com.reaream.app.data.model.VIDEO_BITRATE_KBPS_LIMITS
@@ -211,6 +212,8 @@ fun StreamScreen(
         screenWidthDp = configuration.screenWidthDp,
     )
 
+    val cameraStream = streamForCamera(settings.currentStream, engine.getCurrentConfig(), streamState)
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -239,10 +242,8 @@ fun StreamScreen(
                 stabilizationMode = settings.camera.stabilizationMode,
                 torchEnabled = torchEnabled,
                 zoomRatio = zoomRatio,
-                fps = settings.currentStream.fps.let { fps ->
-                    if (streamState.captureFpsLimit > 0) minOf(fps, streamState.captureFpsLimit) else fps
-                },
-                resolution = settings.currentStream.resolution,
+                fps = liveCaptureFps(cameraStream.fps, streamState.captureFpsLimit),
+                resolution = cameraStream.resolution,
                 onCameraZoomRange = { min, max ->
                     minZoomRatio = min
                     maxZoomRatio = max
@@ -920,6 +921,61 @@ fun CameraPreview(
     resolution: Resolution = Resolution.HD_720,
     onCameraZoomRange: ((minZoom: Float, maxZoom: Float) -> Unit)? = null,
 ) {
+    CameraBinding(
+        engine = engine,
+        useFrontCamera = useFrontCamera,
+        stabilizationMode = stabilizationMode,
+        torchEnabled = torchEnabled,
+        cameraEnabled = cameraEnabled,
+        zoomRatio = zoomRatio,
+        fps = fps,
+        resolution = resolution,
+        onCameraZoomRange = onCameraZoomRange,
+    )
+
+    val glPipeline = engine.glPipeline
+    // SurfaceView for GL rendering output (live camera preview on screen)
+    AndroidView(
+        factory = { ctx ->
+            android.view.SurfaceView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: android.view.SurfaceHolder) {}
+                    override fun surfaceChanged(
+                        holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int
+                    ) {
+                        glPipeline.attachDisplaySurface(holder.surface, width, height)
+                    }
+                    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                        glPipeline.detachDisplaySurface()
+                    }
+                })
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+/**
+ * Binds the camera to the stream pipeline, without anything on screen. The stream screen has it inside
+ * [CameraPreview]; the app shows it alone when the camera has to start while another screen is up.
+ */
+@Composable
+@OptIn(markerClass = [ExperimentalCamera2Interop::class])
+fun CameraBinding(
+    engine: StreamingEngine,
+    useFrontCamera: Boolean,
+    stabilizationMode: VideoStabilizationMode,
+    torchEnabled: Boolean,
+    cameraEnabled: Boolean = true,
+    zoomRatio: Float = 1.0f,
+    fps: Int = 30,
+    resolution: Resolution = Resolution.HD_720,
+    onCameraZoomRange: ((minZoom: Float, maxZoom: Float) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1120,31 +1176,18 @@ fun CameraPreview(
             }
         }
     }
-
-    // SurfaceView for GL rendering output (live camera preview on screen)
-    AndroidView(
-        factory = { ctx ->
-            android.view.SurfaceView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-                holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                    override fun surfaceCreated(holder: android.view.SurfaceHolder) {}
-                    override fun surfaceChanged(
-                        holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int
-                    ) {
-                        glPipeline.attachDisplaySurface(holder.surface, width, height)
-                    }
-                    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                        glPipeline.detachDisplaySurface()
-                    }
-                })
-            }
-        },
-        modifier = modifier,
-    )
 }
+
+/**
+ * The stream whose frame rate and resolution the camera runs at: while live the one the stream was started with,
+ * so that saving another resolution or frame rate mid-stream does not reopen the camera with it.
+ */
+internal fun streamForCamera(saved: StreamConfig, active: StreamConfig?, state: StreamingEngine.StreamState): StreamConfig =
+    if (active != null && (state.isStreaming || state.isConnecting)) active else saved
+
+/** The stream's frame rate, lowered to the thermal capture limit when one is set. */
+internal fun liveCaptureFps(streamFps: Int, captureFpsLimit: Int): Int =
+    if (captureFpsLimit > 0) minOf(streamFps, captureFpsLimit) else streamFps
 
 private fun computeVideoAspectRatio(width: Int, height: Int, isLandscape: Boolean): Float {
     val w = width.coerceAtLeast(1)

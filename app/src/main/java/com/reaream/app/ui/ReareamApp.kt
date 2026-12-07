@@ -6,8 +6,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reaream.app.data.model.StreamConfig
+import com.reaream.app.data.model.VideoSourceMode
 import com.reaream.app.ui.settings.*
+import com.reaream.app.ui.stream.CameraBinding
 import com.reaream.app.ui.stream.StreamScreen
+import com.reaream.app.ui.stream.liveCaptureFps
+import com.reaream.app.ui.stream.streamForCamera
 
 @Composable
 fun ReareamApp(
@@ -40,6 +44,33 @@ fun ReareamApp(
     // Handle system back: go to previous screen instead of exiting app
     BackHandler(enabled = currentScreen !is Screen.Stream) {
         viewModel.navigateBack()
+    }
+
+    // The stream screen binds the camera. Switching the video source back to the camera in Settings while live
+    // would leave the stream without a picture until that screen returns, so the camera is bound from here.
+    val live = streamState.isStreaming || streamState.isConnecting
+    val cameraIsSource = settings.camera.videoSource != VideoSourceMode.RTMP_RECEIVE
+    var cameraSwitchedOnInSettings by remember { mutableStateOf(false) }
+    var lastCameraIsSource by remember { mutableStateOf(cameraIsSource) }
+    LaunchedEffect(cameraIsSource, live, currentScreen is Screen.Stream) {
+        if (currentScreen is Screen.Stream || !live) {
+            cameraSwitchedOnInSettings = false
+        } else if (cameraIsSource && !lastCameraIsSource) {
+            cameraSwitchedOnInSettings = true
+        }
+        lastCameraIsSource = cameraIsSource
+    }
+    if (cameraSwitchedOnInSettings && live && currentScreen !is Screen.Stream) {
+        val cameraStream = streamForCamera(settings.currentStream, viewModel.streamingEngine.getCurrentConfig(), streamState)
+        CameraBinding(
+            engine = viewModel.streamingEngine,
+            cameraEnabled = cameraIsSource,
+            useFrontCamera = settings.camera.useFrontCamera,
+            stabilizationMode = settings.camera.stabilizationMode,
+            torchEnabled = torchEnabled,
+            fps = liveCaptureFps(cameraStream.fps, streamState.captureFpsLimit),
+            resolution = cameraStream.resolution,
+        )
     }
 
     AnimatedContent(
