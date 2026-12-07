@@ -23,7 +23,51 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # Decides which jobs a pull request needs from the files it changes; a push to main runs them all.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      unit: ${{ steps.diff.outputs.unit }}
+      lint: ${{ steps.diff.outputs.lint }}
+      device: ${{ steps.diff.outputs.device }}
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+
+      - name: Classify changed files
+        id: diff
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            printf 'unit=true\nlint=true\ndevice=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The pull_request checkout is the merge commit, whose first parent is the base branch.
+          files=$(git diff --name-only HEAD^1 HEAD)
+          printf '%s\n' "$files"
+          unit=false; lint=false; device=false
+          while IFS= read -r f; do
+            case "$f" in
+              app/src/test/*) unit=true ;;
+              app/src/androidTest/*) device=true ;;
+              app/src/main/*) unit=true; lint=true; device=true ;;
+              # Build setup and anything else under app/ can change every result.
+              app/*|gradle/*|*.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/ci.yml)
+                unit=true; lint=true; device=true ;;
+            esac
+          done <<< "$files"
+          printf 'unit=%s\nlint=%s\ndevice=%s\n' "$unit" "$lint" "$device" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: changes
+    if: needs.changes.outputs.unit == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -118,6 +162,8 @@ jobs:
             test-output.log
 
   instrumented-test:
+    needs: changes
+    if: needs.changes.outputs.device == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -161,6 +207,8 @@ jobs:
           path: app/build/reports/androidTests/
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
