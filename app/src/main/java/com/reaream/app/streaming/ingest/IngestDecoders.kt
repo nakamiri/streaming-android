@@ -97,10 +97,14 @@ internal abstract class QueuedDecoder(
             waitingForKeyFrame = false
         }
         if (!queue.offer(sample)) {
-            log.warn("$name queue overflow, dropping until next key frame")
             queue.clear()
-            waitingForKeyFrame = requireKeyFrame
-            if (!requireKeyFrame) queue.offer(sample)
+            if (sample.isKeyFrame || !requireKeyFrame) {
+                log.warn("$name queue overflow, dropped queued samples")
+                queue.offer(sample)
+            } else {
+                log.warn("$name queue overflow, dropping until next key frame")
+                waitingForKeyFrame = true
+            }
         }
     }
 
@@ -181,7 +185,7 @@ internal abstract class QueuedDecoder(
     protected abstract fun onOutputBuffer(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo)
 
     companion object {
-        private const val QUEUE_CAPACITY = 90
+        internal const val QUEUE_CAPACITY = 90
         const val MAX_INPUT_SIZE = 4 * 1024 * 1024
     }
 }
