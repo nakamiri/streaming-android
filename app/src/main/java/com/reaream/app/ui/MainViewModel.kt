@@ -500,13 +500,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAudioSource() {
         viewModelScope.launch {
-            val current = settings.value.audio.inputMode
-            val next = when (current) {
-                AudioInputMode.MICROPHONE -> AudioInputMode.TEST_TONE
-                AudioInputMode.TEST_TONE -> AudioInputMode.RTMP_RECEIVE
-                AudioInputMode.RTMP_RECEIVE -> AudioInputMode.MICROPHONE
-            }
-            settingsRepo.update { it.copy(audio = it.audio.copy(inputMode = next)) }
+            val next = settingsRepo.update {
+                val next = when (it.audio.inputMode) {
+                    AudioInputMode.MICROPHONE -> AudioInputMode.TEST_TONE
+                    AudioInputMode.TEST_TONE -> AudioInputMode.RTMP_RECEIVE
+                    AudioInputMode.RTMP_RECEIVE -> AudioInputMode.MICROPHONE
+                }
+                it.copy(audio = it.audio.copy(inputMode = next))
+            }.audio.inputMode
             audioCapture.inputMode = next
             if (streamState.value.isStreaming) {
                 restartAudioCaptureForStreaming()
@@ -538,8 +539,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAudioInputMode(mode: AudioInputMode) {
         viewModelScope.launch {
-            val updated = settings.value.audio.copy(inputMode = mode)
-            settingsRepo.update { it.copy(audio = updated) }
+            settingsRepo.update { it.copy(audio = it.audio.copy(inputMode = mode)) }
             audioCapture.inputMode = mode
             if (streamState.value.isStreaming) {
                 restartAudioCaptureForStreaming()
@@ -550,8 +550,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAudioGain(gain: Float) {
         val clamped = gain.coerceIn(0f, 4f)
         viewModelScope.launch {
-            val updated = settings.value.audio.copy(gain = clamped)
-            settingsRepo.update { it.copy(audio = updated) }
+            settingsRepo.update { it.copy(audio = it.audio.copy(gain = clamped)) }
             audioCapture.gain = clamped
         }
     }
@@ -680,16 +679,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateAudioSettings(audio: AudioSettings) {
+        // The screen sends a copy of what it last showed; only the field it changed may overwrite the stored one.
+        val shown = settings.value.audio
         viewModelScope.launch {
-            val previous = settings.value.audio
-            settingsRepo.update { it.copy(audio = audio) }
+            lateinit var previous: AudioSettings
+            val updated = settingsRepo.update {
+                previous = it.audio
+                it.copy(audio = withAudioEdit(shown, audio, it.audio))
+            }.audio
 
-            audioCapture.isMuted = audio.muted
-            audioCapture.gain = audio.gain
-            audioCapture.inputMode = audio.inputMode
-            audioCapture.toneFrequencyHz = audio.toneFrequencyHz
+            audioCapture.isMuted = updated.muted
+            audioCapture.gain = updated.gain
+            audioCapture.inputMode = updated.inputMode
+            audioCapture.toneFrequencyHz = updated.toneFrequencyHz
 
-            if (streamState.value.isStreaming && previous.inputMode != audio.inputMode) {
+            if (streamState.value.isStreaming && previous.inputMode != updated.inputMode) {
                 restartAudioCaptureForStreaming()
             }
         }
@@ -886,6 +890,15 @@ internal fun audioModeAfterVideoSourceChange(
         AudioInputMode.MICROPHONE
     else -> currentAudioMode
 }
+
+/** [current] with the fields that differ between [shown] and [edited] taken from [edited]. */
+internal fun withAudioEdit(shown: AudioSettings, edited: AudioSettings, current: AudioSettings): AudioSettings =
+    AudioSettings(
+        muted = if (edited.muted != shown.muted) edited.muted else current.muted,
+        gain = if (edited.gain != shown.gain) edited.gain else current.gain,
+        inputMode = if (edited.inputMode != shown.inputMode) edited.inputMode else current.inputMode,
+        toneFrequencyHz = if (edited.toneFrequencyHz != shown.toneFrequencyHz) edited.toneFrequencyHz else current.toneFrequencyHz,
+    )
 
 /** Selected index after removing [deletedIndex], so the selection stays on the same stream. */
 internal fun selectedIndexAfterDelete(selectedIndex: Int, deletedIndex: Int, remainingCount: Int): Int {
