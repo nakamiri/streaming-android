@@ -512,7 +512,7 @@ private fun BroadcastPickerDialog(
                                         color = Color.White,
                                     )
                                     Text(
-                                        statusLabel,
+                                        listOfNotNull(statusLabel, broadcast.privacyLabel).joinToString(" · "),
                                         fontSize = 11.sp,
                                         color = statusColor,
                                     )
