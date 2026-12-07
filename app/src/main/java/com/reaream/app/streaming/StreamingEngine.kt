@@ -59,7 +59,7 @@ class StreamingEngine {
     @Volatile private var videoEncoder: MediaCodec? = null
     @Volatile private var videoEncoderSurface: Surface? = null
     private var audioEncoder: MediaCodec? = null
-    private var connection: StreamConnection? = null
+    @Volatile private var connection: StreamConnection? = null
     private var currentConfig: StreamConfig? = null
     private var videoOutputJob: Job? = null
     private var statsJob: Job? = null
@@ -165,19 +165,20 @@ class StreamingEngine {
         glPipeline.framesRendered.set(0)
         glPipeline.framesDropped.set(0)
         glPipeline.setDisplayPreviewFpsCapWhileEncoding(NORMAL_PREVIEW_FPS_WHILE_ENCODING)
+        // Before the encoder can start: resetting the state afterwards would erase its size.
+        _state.value = StreamState(isConnecting = true)
         glPipeline.onFirstFrameReady = { rotationDegrees ->
             if (isSessionActive(session)) {
                 scope.launch { setupVideoEncoderForSurface(session, config, rotationDegrees) }
             }
         }
 
-        _state.value = StreamState(isConnecting = true)
-
         scope.launch {
             try {
                 setupAudioEncoder(config)
                 val createdConnection = createConnection(config)
                 connection = createdConnection
+                announceEncoderSize(createdConnection, config.videoCodec)
                 withTimeout(10_000L) { createdConnection.connect() }
 
                 if (!isSessionActive(session)) {
@@ -198,15 +199,6 @@ class StreamingEngine {
                 // The output loop already consumed the encoder's format while connecting.
                 latestVideoCodecConfig?.let {
                     createdConnection.sendVideo(it, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
-                }
-
-                val currentState = _state.value
-                if (currentState.videoWidth > 0 && currentState.videoHeight > 0) {
-                    createdConnection.updateVideoParameters(
-                        currentState.videoWidth,
-                        currentState.videoHeight,
-                        config.videoCodec,
-                    )
                 }
 
                 ensureVideoOutputLoop(session)
@@ -452,8 +444,9 @@ class StreamingEngine {
             videoEncoder = encoder
             videoEncoderSurface = encSurface
             glPipeline.attachEncoderSurfaceSync(encSurface, encW, encH)
-            connection?.updateVideoParameters(encW, encH, config.videoCodec)
+            // State first: the start path reads it right after publishing its connection.
             _state.update { it.copy(videoWidth = encW, videoHeight = encH, videoEncoderLabel = selected.label) }
+            connection?.updateVideoParameters(encW, encH, config.videoCodec)
 
             Log.i(
                 TAG,
@@ -671,6 +664,14 @@ class StreamingEngine {
         }
     }
 
+    /** RTMP announces the size in onMetaData once, at publish, so it must be set before connecting. */
+    private fun announceEncoderSize(target: StreamConnection, codec: VideoCodec) {
+        val current = _state.value
+        if (current.videoWidth > 0 && current.videoHeight > 0) {
+            target.updateVideoParameters(current.videoWidth, current.videoHeight, codec)
+        }
+    }
+
     private fun buildStreamUrl(config: StreamConfig): String {
         val base = config.url.trimEnd('/')
         return if (config.streamKey.isNotEmpty()) "$base/${config.streamKey}" else base
@@ -873,6 +874,7 @@ class StreamingEngine {
 
                 try {
                     val createdConnection = createConnection(reconnectConfig)
+                    announceEncoderSize(createdConnection, reconnectConfig.videoCodec)
                     withTimeout(10_000L) { createdConnection.connect() }
 
                     if (!isSessionActive(session) || !_state.value.isStreaming) {
@@ -884,14 +886,6 @@ class StreamingEngine {
                     }
 
                     connection = createdConnection
-                    val currentState = _state.value
-                    if (currentState.videoWidth > 0 && currentState.videoHeight > 0) {
-                        createdConnection.updateVideoParameters(
-                            currentState.videoWidth,
-                            currentState.videoHeight,
-                            reconnectConfig.videoCodec,
-                        )
-                    }
                     latestVideoCodecConfig?.let {
                         createdConnection.sendVideo(it, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
                     }
