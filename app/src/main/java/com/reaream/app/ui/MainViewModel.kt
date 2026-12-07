@@ -400,10 +400,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastNotificationText = null
 
         // Connect chat
-        val chatSettings = settings.value.chat
-        if (chatSettings.enabled && chatSettings.twitchChannelName.isNotBlank()) {
-            chatManager.connectTwitch(chatSettings.twitchChannelName)
-        }
+        twitchChatChannel(settings.value.chat)?.let(chatManager::connectTwitch)
 
         // Start streaming
         streamingEngine.startStreaming(config)
@@ -720,7 +717,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateChatSettings(chat: ChatSettings) {
         viewModelScope.launch {
-            settingsRepo.update { it.copy(chat = chat) }
+            lateinit var previous: ChatSettings
+            val saved = settingsRepo.update {
+                previous = it.chat
+                it.copy(chat = chat)
+            }.chat
+            if (!streamingResourcesActive) return@launch
+            val channel = twitchChatChannel(saved)
+            if (channel == twitchChatChannel(previous)) return@launch
+            if (channel == null) chatManager.disconnect() else chatManager.connectTwitch(channel)
         }
     }
 
@@ -903,6 +908,10 @@ internal fun audioModeAfterVideoSourceChange(
         AudioInputMode.MICROPHONE
     else -> currentAudioMode
 }
+
+/** The Twitch channel whose chat a live stream shows, or null for none. */
+internal fun twitchChatChannel(chat: ChatSettings): String? =
+    chat.twitchChannelName.trim().takeIf { chat.enabled && it.isNotEmpty() }
 
 /** [current] with the fields that differ between [shown] and [edited] taken from [edited]. */
 internal fun withAudioEdit(shown: AudioSettings, edited: AudioSettings, current: AudioSettings): AudioSettings =
