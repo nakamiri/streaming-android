@@ -614,7 +614,9 @@ class StreamingEngine {
         var outputIndex = encoder.dequeueOutputBuffer(info, 0)
         while (outputIndex >= 0) {
             val outputBuffer = encoder.getOutputBuffer(outputIndex)
-            if (outputBuffer != null && info.size > 0) {
+            // RtmpClient builds the AudioSpecificConfig from setAudioInfo; this buffer would go out as an AAC frame.
+            val isCodecConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+            if (outputBuffer != null && info.size > 0 && !isCodecConfig) {
                 val data = copyOutputBuffer(outputBuffer, info)
                 if (connection?.sendAudio(data, info.presentationTimeUs, info.flags) == true) {
                     totalBytesSent.addAndGet(data.size.toLong())
