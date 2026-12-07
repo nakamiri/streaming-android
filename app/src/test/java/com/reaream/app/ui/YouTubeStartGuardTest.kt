@@ -84,9 +84,12 @@ class YouTubeStartGuardTest {
 
     @After
     fun tearDown() {
-        if (::viewModel.isInitialized) clearViewModel(viewModel)
-        if (::settingsStore.isInitialized) settingsStore.close()
-        unmockkAll()
+        try {
+            if (::viewModel.isInitialized) clearViewModel(viewModel)
+        } finally {
+            if (::settingsStore.isInitialized) settingsStore.close()
+            unmockkAll()
+        }
     }
 
     @Test

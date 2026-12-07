@@ -80,9 +80,12 @@ class MainViewModelTest {
 
     @After
     fun tearDown() {
-        if (::viewModel.isInitialized) clearViewModel(viewModel)
-        if (::settingsStore.isInitialized) settingsStore.close()
-        unmockkAll()
+        try {
+            if (::viewModel.isInitialized) clearViewModel(viewModel)
+        } finally {
+            if (::settingsStore.isInitialized) settingsStore.close()
+            unmockkAll()
+        }
     }
 
     @Test
@@ -153,7 +156,7 @@ class MainViewModelTest {
     fun `a start refused after a broadcast was made deletes it and keeps the paused one`() {
         startYouTubeBroadcast()
         viewModel.confirmStop(endBroadcast = false)
-        pause()
+        awaitStopped()
         coEvery {
             anyConstructed<YouTubeApiClient>().setupAndGetIngestion(any(), any(), any(), any(), any(), any(), any(), any())
         } returns Result.success("new1" to YouTubeApiClient.StreamIngestion(UNREACHABLE_RTMP_URL, "dummy", "s2"))
@@ -189,7 +192,7 @@ class MainViewModelTest {
         coEvery { anyConstructed<YouTubeApiClient>().transitionBroadcast("b1", "complete") } coAnswers { ending.await() }
 
         viewModel.confirmStop(endBroadcast = true)
-        pause()
+        awaitStopped()
         viewModel.toggleStreaming()
         await { !viewModel.startPending.value }
         ending.complete(Result.success(Unit))
@@ -256,6 +259,9 @@ class MainViewModelTest {
             Thread.sleep(10)
         }
     }
+
+    /** The engine stops on its own scope; a Go Live tap before that would ask to stop instead. */
+    private fun awaitStopped() = await { viewModel.streamState.value.let { !it.isStreaming && !it.isConnecting } }
 
     /** Long enough for something that should not happen to show up. */
     private fun pause() {
