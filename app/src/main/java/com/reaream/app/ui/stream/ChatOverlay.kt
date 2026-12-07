@@ -27,7 +27,8 @@ fun ChatOverlay(
 ) {
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size) {
+    // The list stops growing once it hits its cap, so follow the newest message rather than the count.
+    LaunchedEffect(messages.lastOrNull()?.id) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }

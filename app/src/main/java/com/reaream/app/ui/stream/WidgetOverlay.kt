@@ -313,6 +313,9 @@ private fun DraggableWidget(
     var offsetY by remember { mutableFloatStateOf(y * containerSize.height) }
     var isDragging by remember { mutableStateOf(false) }
     val currentOnSelect by rememberUpdatedState(onSelect)
+    // The drag handler outlives a rotation in edit mode, so it must read the current size and orientation.
+    val currentContainerSize by rememberUpdatedState(containerSize)
+    val currentOnPositionChange by rememberUpdatedState(onPositionChange)
     val showControls = isEditMode && selected
 
     // Sync from external state changes (e.g. reset), but not during drag
@@ -348,13 +351,14 @@ private fun DraggableWidget(
                                 onDragCancel = { isDragging = false },
                             ) { change, dragAmount ->
                                 change.consume()
-                                val maxX = (containerSize.width - widgetSize.width).coerceAtLeast(0).toFloat()
-                                val maxY = (containerSize.height - widgetSize.height).coerceAtLeast(0).toFloat()
+                                val size = currentContainerSize
+                                val maxX = (size.width - widgetSize.width).coerceAtLeast(0).toFloat()
+                                val maxY = (size.height - widgetSize.height).coerceAtLeast(0).toFloat()
                                 offsetX = (offsetX + dragAmount.x).coerceIn(0f, maxX)
                                 offsetY = (offsetY + dragAmount.y).coerceIn(0f, maxY)
-                                onPositionChange(
-                                    offsetX / containerSize.width,
-                                    offsetY / containerSize.height,
+                                currentOnPositionChange(
+                                    offsetX / size.width,
+                                    offsetY / size.height,
                                 )
                             }
                         }
