@@ -226,11 +226,14 @@ fun StreamScreen(
                 .then(
                     if (isLandscape) {
                         Modifier
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                            .fillMaxHeight()
-                            .aspectRatio(safeAspect)
+                            // The preview is the stream picture, so no system bar may cover any of it.
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            // Fit inside the padded area rather than fill one side, which would overflow a short screen.
+                            .aspectRatio(safeAspect, matchHeightConstraintsFirst = true)
                     } else {
-                        Modifier.fillMaxWidth().aspectRatio(safeAspect)
+                        Modifier
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
+                            .aspectRatio(safeAspect)
                     }
                 )
                 .onSizeChanged { previewBoxWidthPx = it.width },
@@ -353,7 +356,7 @@ fun StreamScreen(
                 onDismiss = { widgetPanelVisible = false },
                 modifier = Modifier
                     .align(if (isLandscape) Alignment.BottomCenter else Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(bottom = if (isLandscape) 24.dp else 140.dp, start = 16.dp, end = 16.dp),
             )
         }
@@ -759,7 +762,7 @@ private fun LandscapeOverlay(
                 screenBlackoutEnabled = screenBlackoutEnabled,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .statusBarsPadding(),
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
             )
         }
 
@@ -769,6 +772,7 @@ private fun LandscapeOverlay(
                 fontSize = settings.chat.fontSize,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .fillMaxWidth(0.4f)
                     .fillMaxHeight(0.5f),
             )
@@ -796,7 +800,7 @@ private fun LandscapeOverlay(
             onEditWidgets = onEditWidgets,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .systemBarsPadding(),
+                .windowInsetsPadding(WindowInsets.safeDrawing),
         )
     }
 }
@@ -1526,7 +1530,8 @@ private fun WidgetQuickPanel(
         ),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            // A short landscape screen leaves less height than the panel needs below the status bar.
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
