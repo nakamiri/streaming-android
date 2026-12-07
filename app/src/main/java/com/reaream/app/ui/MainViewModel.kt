@@ -27,7 +27,6 @@ import com.reaream.app.streaming.ingest.RtmpIngestStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -93,16 +92,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _youtubeSetupError = MutableStateFlow<String?>(null)
     val youtubeSetupError: StateFlow<String?> = _youtubeSetupError.asStateFlow()
 
-    // OAuth callback state: emits the redirect URI when received from browser
-    private val _oauthCallback = MutableSharedFlow<Uri>(extraBufferCapacity = 1)
-    val oauthCallback = _oauthCallback.asSharedFlow()
+    // Held until a screen collects it: the redirect can arrive before the screen that started the sign-in is back.
+    private val pendingOAuthCallback = MutableStateFlow<Uri?>(null)
+
+    /** The browser's OAuth redirect, delivered once. */
+    val oauthCallback: SharedFlow<Uri> = pendingOAuthCallback
+        .filterNotNull()
+        .onEach { pendingOAuthCallback.compareAndSet(it, null) }
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed())
 
     fun clearYoutubeSetupError() {
         _youtubeSetupError.value = null
     }
 
     fun handleOAuthCallback(uri: Uri) {
-        _oauthCallback.tryEmit(uri)
+        pendingOAuthCallback.value = uri
     }
 
     val settings: StateFlow<AppSettings> = settingsRepo.settings

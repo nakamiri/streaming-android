@@ -39,8 +39,8 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
 
-        // Handle OAuth callback if launched from OAuthRedirectActivity
-        if (intent?.action == OAuthRedirectActivity.ACTION_OAUTH_CALLBACK) {
+        // A recreated activity gets the same intent again, whose code was already handled.
+        if (savedInstanceState == null && intent?.action == OAuthRedirectActivity.ACTION_OAUTH_CALLBACK) {
             intent.data?.let { uri -> viewModel.handleOAuthCallback(uri) }
         }
 
