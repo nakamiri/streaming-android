@@ -1,5 +1,6 @@
 package com.reaream.app.ui.stream
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,11 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,6 +28,7 @@ import com.reaream.app.dji.DjiControlStatus
 import com.reaream.app.dji.DjiState
 import com.reaream.app.streaming.ingest.RtmpIngestStatus
 import com.reaream.app.ui.settings.djiStateLabel
+import kotlinx.coroutines.delay
 
 /** One line of RTMP receive status shown in the control bar; [isError] colours it as an error. */
 data class RtmpIngestStatusLine(val text: String, val isError: Boolean)
@@ -118,11 +125,23 @@ private fun WaitingPanel(status: RtmpIngestStatus, dji: DjiPanel?, modifier: Mod
     }
 }
 
+private const val STREAM_ARRIVAL_MS = 10_000L
+
 @Composable
 private fun DjiSection(dji: DjiPanel) {
     val state = dji.status.state
-    // Streaming as far as Bluetooth knows, yet no video here: the camera's stream dropped.
-    if (state == DjiState.IDLE || state == DjiState.STREAMING) {
+    // Streaming as far as Bluetooth knows, yet no video for a while: the camera's stream dropped.
+    // Counted from the start, while the camera is still connecting, and from when video last stopped,
+    // as this panel shows only without video; starting over too soon would cut either off.
+    val since = dji.status.streamingSinceMs
+    val videoStoppedAt = remember { SystemClock.elapsedRealtime() }
+    var dropped by remember(since) { mutableStateOf(false) }
+    LaunchedEffect(since) {
+        if (since == null) return@LaunchedEffect
+        delay((maxOf(since, videoStoppedAt) + STREAM_ARRIVAL_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        dropped = true
+    }
+    if (state == DjiState.IDLE || (state == DjiState.STREAMING && dropped)) {
         Button(onClick = dji.onStart) {
             Text(if (state == DjiState.IDLE) "${dji.cameraName} に配信させる" else "${dji.cameraName} に配信させ直す")
         }

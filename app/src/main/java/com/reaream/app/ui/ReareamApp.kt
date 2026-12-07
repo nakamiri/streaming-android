@@ -170,7 +170,6 @@ fun ReareamApp(
                 receiveUrls = rtmpIngestStatus.urls,
                 wifiPasswordFor = viewModel::djiWifiPassword,
                 onUpdate = viewModel::updateDjiSettings,
-                onWifiPasswordChange = viewModel::setDjiWifiPassword,
                 onStartDiscovery = viewModel.djiController::startDiscovery,
                 onStopDiscovery = viewModel.djiController::stopDiscovery,
                 onStart = viewModel::startDjiCamera,

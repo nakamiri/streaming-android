@@ -782,10 +782,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun djiWifiPassword(ssid: String): String = djiSecrets.wifiPassword(ssid)
 
-    fun setDjiWifiPassword(ssid: String, password: String) {
-        djiSecrets.setWifiPassword(ssid, password)
-    }
-
     /**
      * Has the DJI camera join [wifiSsid] and stream to [rtmpUrl], one of the receive server's URLs.
      * The network comes from the screen: the field may not have saved it yet.
@@ -797,11 +793,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Log.w(TAG, "DJI start refused: source ${s.camera.videoSource}, camera chosen ${address != null}")
             return
         }
-        val dji = s.dji.copy(wifiSsid = wifiSsid, lastRtmpUrl = rtmpUrl)
-        if (dji != s.dji) updateDjiSettings { it.copy(wifiSsid = wifiSsid, lastRtmpUrl = rtmpUrl) }
-        djiSecrets.setWifiPassword(wifiSsid, wifiPassword)
+        val request = djiStartRequest(s.dji.copy(wifiSsid = wifiSsid), wifiPassword, rtmpUrl)
+        // Settings the camera cannot take are not kept, or the main screen's button would repeat the refusal.
+        val accepted = request.problem() == null
+        val url = if (accepted) rtmpUrl else s.dji.lastRtmpUrl
+        if (wifiSsid != s.dji.wifiSsid || url != s.dji.lastRtmpUrl) {
+            updateDjiSettings { it.copy(wifiSsid = wifiSsid, lastRtmpUrl = url) }
+        }
+        if (accepted) djiSecrets.setWifiPassword(wifiSsid, wifiPassword)
         djiStartedSsid = wifiSsid
-        djiController.start(address, djiStartRequest(dji, wifiPassword, rtmpUrl))
+        djiController.start(address, request)
     }
 
     private fun rememberDjiSsidOnceStreaming() {

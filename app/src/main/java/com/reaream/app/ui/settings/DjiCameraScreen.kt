@@ -77,7 +77,6 @@ fun DjiCameraScreen(
     receiveUrls: List<String>,
     wifiPasswordFor: (ssid: String) -> String,
     onUpdate: ((DjiSettings) -> DjiSettings) -> Unit,
-    onWifiPasswordChange: (ssid: String, password: String) -> Unit,
     onStartDiscovery: () -> String?,
     onStopDiscovery: () -> Unit,
     onStart: (rtmpUrl: String, wifiSsid: String, wifiPassword: String) -> Unit,
@@ -109,10 +108,13 @@ fun DjiCameraScreen(
     DisposableEffect(Unit) { onDispose { onStopDiscovery() } }
 
     var ssid by rememberSaveable { mutableStateOf(dji.wifiSsid) }
-    var wifiPassword by remember { mutableStateOf(wifiPasswordFor(ssid)) }
-    // A network typed by hand brings its saved password, as a picked one does.
+    // Saveable so that a typed password outlives a dark-mode switch or the process being killed.
+    var wifiPassword by rememberSaveable { mutableStateOf(wifiPasswordFor(ssid)) }
+    // False once the user types: a typed password is never replaced by a saved one.
+    var passwordFromSaved by rememberSaveable { mutableStateOf(true) }
+    // Another network brings its own saved password, typed or picked; one without leaves the field empty.
     LaunchedEffect(ssid) {
-        wifiPasswordFor(ssid).takeIf { it.isNotEmpty() }?.let { wifiPassword = it }
+        if (passwordFromSaved) wifiPassword = wifiPasswordFor(ssid)
     }
     var joinedSsid by remember { mutableStateOf<String?>(null) }
     DisposableEffect(context) {
@@ -235,12 +237,14 @@ fun DjiCameraScreen(
                 onSsidChange = { ssid = it },
                 onSsidDone = commitSsid,
                 onPickSsid = {
+                    // Picking a network is a fresh choice: it brings that network's password, if any.
+                    passwordFromSaved = true
                     ssid = it
                     commitSsid()
                 },
                 onWifiPasswordChange = {
                     wifiPassword = it
-                    onWifiPasswordChange(ssid, it)
+                    passwordFromSaved = false
                 },
             )
             HorizontalDivider()
@@ -416,7 +420,7 @@ private fun WifiSection(
                     )
                 }
             },
-            supportingText = { Text("この端末の中に暗号化して保存します。") },
+            supportingText = { Text("配信を開始したときに、この端末の中に暗号化して保存します。") },
             modifier = Modifier.fillMaxWidth(),
         )
     }

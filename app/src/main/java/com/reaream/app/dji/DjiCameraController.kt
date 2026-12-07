@@ -41,6 +41,8 @@ data class DjiControlStatus(
     val batteryPercentage: Int? = null,
     /** Why the last attempt ended, for the user; cleared by the next start. */
     val error: String? = null,
+    /** When the camera accepted the start, in [android.os.SystemClock.elapsedRealtime]; null unless streaming. */
+    val streamingSinceMs: Long? = null,
 )
 
 object DjiPermissions {
@@ -81,6 +83,7 @@ class DjiCameraController(private val context: Context) {
     private var findScan: ScanCallback? = null
 
     private var mtuNegotiated = false
+    private var servicesRequested = false
 
     private val ops = ArrayDeque<GattOp>()
     private var opInFlight = false
@@ -118,6 +121,7 @@ class DjiCameraController(private val context: Context) {
         bluetoothProblem()?.let { return it }
         if (_discovering.value) return null
         if (!scanAllowed()) return "検索を続けて行いすぎました。30 秒ほど待ってからもう一度お試しください。"
+        if (session == null && _status.value.error != null) _status.value = _status.value.copy(error = null)
         _discovered.value = emptyList()
         val scanner = adapter?.bluetoothLeScanner ?: return "Bluetooth をオンにしてください。"
         recordScan()
@@ -147,7 +151,10 @@ class DjiCameraController(private val context: Context) {
 
         override fun onScanFailed(errorCode: Int) {
             Log.w(TAG, "Discovery scan failed: $errorCode")
-            handler.post { _discovering.value = false }
+            handler.post {
+                stopDiscovery()
+                if (session == null) _status.value = _status.value.copy(error = "カメラの検索を始められませんでした（$errorCode）。")
+            }
         }
     }
 
@@ -157,15 +164,12 @@ class DjiCameraController(private val context: Context) {
     fun start(address: String, request: DjiStartRequest) {
         // Over a stream the camera may have dropped, start again: the sequence begins by stopping it.
         if (session != null && session?.state != DjiState.STREAMING) return
+        // A refused start leaves a running stream as it is.
+        (bluetoothProblem() ?: request.problem())?.let {
+            _status.value = _status.value.copy(error = it)
+            return
+        }
         close()
-        bluetoothProblem()?.let {
-            _status.value = DjiControlStatus(error = it)
-            return
-        }
-        request.problem()?.let {
-            _status.value = DjiControlStatus(error = it)
-            return
-        }
         stopDiscovery()
         session = DjiStreamSession(request, ::write)
         _status.value = DjiControlStatus(state = DjiState.DISCOVERING)
@@ -237,7 +241,10 @@ class DjiCameraController(private val context: Context) {
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> {
                         // Frames are longer than the default 20 bytes a write can carry.
-                        if (!gatt.requestMtu(REQUESTED_MTU)) gatt.discoverServices()
+                        if (!gatt.requestMtu(REQUESTED_MTU)) {
+                            servicesRequested = true
+                            gatt.discoverServices()
+                        }
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> onDisconnected(status)
                 }
@@ -252,7 +259,11 @@ class DjiCameraController(private val context: Context) {
                     mtuNegotiated = true
                 }
                 Log.i(TAG, "MTU $mtu (status $status)")
-                gatt.discoverServices()
+                // The camera may negotiate too, and a second discovery would enable notifications twice.
+                if (!servicesRequested) {
+                    servicesRequested = true
+                    gatt.discoverServices()
+                }
             }
         }
 
@@ -467,6 +478,7 @@ class DjiCameraController(private val context: Context) {
         writeCharacteristic = null
         maxWriteSize = DEFAULT_ATT_MTU - 3
         mtuNegotiated = false
+        servicesRequested = false
         session = null
     }
 
@@ -478,7 +490,17 @@ class DjiCameraController(private val context: Context) {
 
     private fun publish() {
         val session = session ?: return
-        _status.value = DjiControlStatus(state = session.state, batteryPercentage = session.batteryPercentage)
+        val since = if (session.state == DjiState.STREAMING) {
+            _status.value.streamingSinceMs ?: android.os.SystemClock.elapsedRealtime()
+        } else {
+            null
+        }
+        // Keeps a refused restart's reason; a new start begins from a fresh status.
+        _status.value = _status.value.copy(
+            state = session.state,
+            batteryPercentage = session.batteryPercentage,
+            streamingSinceMs = since,
+        )
     }
 
     private fun bluetoothProblem(): String? = when {
