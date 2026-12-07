@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import androidx.camera.core.SurfaceRequest
 import com.reaream.app.data.model.WidgetSettings
 import com.reaream.app.streaming.WidgetRenderer
 import com.reaream.app.streaming.ingest.encoderOrientationForSource
@@ -30,10 +31,10 @@ import java.util.concurrent.atomic.AtomicReference
  *   Camera (Preview SurfaceTexture OES) -> GL render -> MediaCodec Surface input
  *                                                -> Display SurfaceView
  *
- * In external source mode the same input Surface is fed by a video decoder
- * (RTMP ingest) instead of CameraX: no rotation/mirroring is applied, frames are
- * timestamped with the render time, and [renderHeldFrame] keeps the output running
- * while the source is silent.
+ * In external source mode a video decoder (RTMP ingest) feeds its own input Surface
+ * instead of CameraX: no rotation/mirroring is applied, frames are timestamped with the
+ * render time, and [renderHeldFrame] keeps the output running while the source is silent.
+ * Camera and decoder never share a Surface, so neither has to wait for the other to let go.
  *
  * All GL work runs on a dedicated HandlerThread.
  */
@@ -54,12 +55,12 @@ class GlStreamPipeline(
     private val eglCore = EglCore()
     private var offscreenSurface: EGLSurface? = null
 
-    // Camera input (OES texture + SurfaceTexture)
-    private var oesTexId: Int = 0
-    private var surfaceTexture: SurfaceTexture? = null
-    private var cameraSurface: Surface? = null
-    @Volatile private var sourceWidth: Int = 0
-    @Volatile private var sourceHeight: Int = 0
+    private var cameraInput: VideoInput? = null
+    private var externalInput: VideoInput? = null
+
+    // GL thread only: CameraX may hand the camera Surface to a new session only after the old one released it.
+    private var cameraSurfaceInUse = false
+    private var waitingCameraRequest: SurfaceRequest? = null
 
     // Encoder output EGL surface
     private var encoderEglSurface: EGLSurface? = null
@@ -128,7 +129,8 @@ class GlStreamPipeline(
     val framesDropped = AtomicInteger(0)
 
     private var firstFrameCallbackFired = false
-    private var pendingFrameSignals = 0
+    private var pendingCameraSignals = 0
+    private var pendingExternalSignals = 0
     private var renderPosted = false
     @Volatile private var released = false
     @Volatile private var initFailed = false
@@ -165,10 +167,8 @@ class GlStreamPipeline(
             externalFrameReceived = false
             lastExternalTimestampNs = Long.MIN_VALUE
             encoderTimeline.requestRebase()
-            if (enabled) {
-                sourceWidth = 0
-                sourceHeight = 0
-            }
+            // The decoder is gone once RTMP is no longer the source: its size must not orient the next one.
+            if (!enabled) externalInput?.setSize(0, 0)
             Log.i(TAG, "External source mode: $enabled")
         }
     }
@@ -176,13 +176,18 @@ class GlStreamPipeline(
     val isExternalSourceMode: Boolean get() = externalSource
 
     /** Returns the input Surface for a decoder producing [width]x[height] frames. */
-    fun prepareExternalSurface(width: Int, height: Int): Surface? = prepareCameraSurface(width, height)
+    fun prepareExternalSurface(width: Int, height: Int): Surface? {
+        if (released || initFailed) return null
+        val input = externalInput ?: return null
+        input.setSize(width, height)
+        input.surfaceTexture.setDefaultBufferSize(width, height)
+        return input.surface
+    }
 
     /** Updates the source size used for aspect-fit (the decoder's cropped output size). */
     fun updateSourceSize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
-        sourceWidth = width
-        sourceHeight = height
+        externalInput?.setSize(width, height)
     }
 
     /**
@@ -206,16 +211,39 @@ class GlStreamPipeline(
         lastDisplayRenderTimestampNs = Long.MIN_VALUE
     }
 
-    /**
-     * Call from CameraX SurfaceProvider on the GL executor.
-     * Sets the camera buffer size and returns the Surface the camera should write to.
-     */
-    fun prepareCameraSurface(width: Int, height: Int): Surface? {
+    /** Sets the camera buffer size and returns the Surface the camera should write to. GL thread only. */
+    private fun prepareCameraSurface(width: Int, height: Int): Surface? {
         if (released || initFailed) return null
-        sourceWidth = width
-        sourceHeight = height
-        surfaceTexture?.setDefaultBufferSize(width, height)
-        return cameraSurface
+        val input = cameraInput ?: return null
+        input.setSize(width, height)
+        input.surfaceTexture.setDefaultBufferSize(width, height)
+        return input.surface
+    }
+
+    /**
+     * Call from the CameraX SurfaceProvider on [glExecutor]. Gives [request] the camera input
+     * Surface, waiting first until the previous camera session has released it.
+     */
+    fun provideCameraSurface(request: SurfaceRequest) {
+        if (cameraSurfaceInUse) {
+            waitingCameraRequest?.willNotProvideSurface()
+            waitingCameraRequest = request
+            return
+        }
+        val size = request.resolution
+        val surface = prepareCameraSurface(size.width, size.height)
+        if (surface == null) {
+            request.willNotProvideSurface()
+            return
+        }
+        cameraSurfaceInUse = true
+        request.provideSurface(surface, glExecutor) { result ->
+            Log.i(TAG, "Camera surface released: result=${result.resultCode}")
+            cameraSurfaceInUse = false
+            val next = waitingCameraRequest ?: return@provideSurface
+            waitingCameraRequest = null
+            provideCameraSurface(next)
+        }
     }
 
     fun attachEncoderSurfaceSync(surface: Surface, width: Int, height: Int) {
@@ -313,10 +341,12 @@ class GlStreamPipeline(
             return
         }
         runOnGlThreadSync("releaseGl") {
-            surfaceTexture?.release()
-            surfaceTexture = null
-            cameraSurface?.release()
-            cameraSurface = null
+            waitingCameraRequest?.willNotProvideSurface()
+            waitingCameraRequest = null
+            cameraInput?.release()
+            cameraInput = null
+            externalInput?.release()
+            externalInput = null
 
             val offscreen = offscreenSurface
             if (encoderEglSurface != null && offscreen != null) {
@@ -334,9 +364,8 @@ class GlStreamPipeline(
                 offscreenSurface = null
             }
 
-            if (oesTexId != 0 || overlayTexId != 0) {
-                GLES20.glDeleteTextures(2, intArrayOf(oesTexId, overlayTexId), 0)
-                oesTexId = 0
+            if (overlayTexId != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(overlayTexId), 0)
                 overlayTexId = 0
             }
             uploadedOverlayVersion = -1
@@ -364,16 +393,17 @@ class GlStreamPipeline(
         offscreenSurface = eglCore.createOffscreenSurface()
         eglCore.makeCurrent(offscreenSurface ?: error("Failed to create offscreen surface"))
 
-        val texIds = IntArray(2)
-        GLES20.glGenTextures(2, texIds, 0)
-        oesTexId = texIds[0]
-        overlayTexId = texIds[1]
+        val texIds = IntArray(3)
+        GLES20.glGenTextures(3, texIds, 0)
+        overlayTexId = texIds[2]
 
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        for (oesId in texIds.copyOfRange(0, 2)) {
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesId)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        }
 
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -393,35 +423,59 @@ class GlStreamPipeline(
         ovlTexAttr = GLES20.glGetAttribLocation(overlayProgram, "aTexCoord")
         ovlSamplerLoc = GLES20.glGetUniformLocation(overlayProgram, "uTexture")
 
-        val st = SurfaceTexture(oesTexId)
-        st.setOnFrameAvailableListener({ onFrameAvailable() }, glHandler)
-        surfaceTexture = st
-        cameraSurface = Surface(st)
+        cameraInput = createInput(texIds[0], external = false)
+        externalInput = createInput(texIds[1], external = true)
 
         Log.i(TAG, "GL pipeline initialized")
     }
 
-    private fun onFrameAvailable() {
+    private fun createInput(texId: Int, external: Boolean): VideoInput {
+        val st = SurfaceTexture(texId)
+        val input = VideoInput(texId, st)
+        st.setOnFrameAvailableListener({ onFrameAvailable(input, external) }, glHandler)
+        return input
+    }
+
+    private fun onFrameAvailable(input: VideoInput, fromExternal: Boolean) {
         if (released) return
-        pendingFrameSignals++
+        if (fromExternal != externalSource) {
+            discardFrame(input)
+            return
+        }
+        if (fromExternal) pendingExternalSignals++ else pendingCameraSignals++
         if (renderPosted) return
         renderPosted = true
         glHandler.post {
             renderPosted = false
-            val dropped = (pendingFrameSignals - 1).coerceAtLeast(0)
-            if (dropped > 0) {
-                framesDropped.addAndGet(dropped)
-            }
-            pendingFrameSignals = 0
+            val external = externalSource
+            // Frames of the input not drawn now arrived before a source switch.
+            val stale = if (external) pendingCameraSignals else pendingExternalSignals
+            val current = if (external) pendingExternalSignals else pendingCameraSignals
+            pendingCameraSignals = 0
+            pendingExternalSignals = 0
+            if (released) return@post
+            if (stale > 0) (if (external) cameraInput else externalInput)?.let(::discardFrame)
+            if (current == 0) return@post
+            if (current > 1) framesDropped.addAndGet(current - 1)
             renderFrame()
         }
     }
 
+    /** Takes the frame off an input nobody draws, so its producer does not stall on a full queue. */
+    private fun discardFrame(input: VideoInput) {
+        try {
+            input.surfaceTexture.updateTexImage()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Discarding a frame failed", e)
+        }
+    }
+
     private fun renderFrame(updateTexture: Boolean = true) {
-        val st = surfaceTexture ?: return
+        val external = externalSource
+        val input = (if (external) externalInput else cameraInput) ?: return
+        val st = input.surfaceTexture
         val hasEncoder = encoderEglSurface != null
         val hasDisplay = displayEglSurface != null
-        val external = externalSource
 
         if (updateTexture) {
             st.updateTexImage()
@@ -435,7 +489,7 @@ class GlStreamPipeline(
             val callback = onFirstFrameReady
             if (callback != null) {
                 firstFrameCallbackFired = true
-                callback(if (external) encoderOrientationForSource(sourceWidth, sourceHeight) else rotation)
+                callback(if (external) encoderOrientationForSource(input.width, input.height) else rotation)
             }
         }
         if (!hasEncoder && !hasDisplay) return
@@ -457,7 +511,7 @@ class GlStreamPipeline(
             }
             val encoderSurface = encoderEglSurface ?: return
             eglCore.makeCurrent(encoderSurface)
-            drawScene(texMatrix, overlay, overlayVersion, encW, encH, rotation, mirror = false, drawSource)
+            drawScene(input, texMatrix, overlay, overlayVersion, encW, encH, rotation, mirror = false, drawSource)
             val presentationNs = encoderTimeline.presentationTimeNs(frameTimestampNs, System.nanoTime())
             val eglDisplay = eglCore.eglDisplay ?: return
             EGLExt.eglPresentationTimeANDROID(
@@ -484,6 +538,7 @@ class GlStreamPipeline(
             try {
                 eglCore.makeCurrent(displaySurface)
                 drawScene(
+                    input,
                     texMatrix,
                     null,
                     overlayVersion,
@@ -512,6 +567,7 @@ class GlStreamPipeline(
     }
 
     private fun drawScene(
+        input: VideoInput,
         texTransform: FloatArray,
         overlay: Bitmap?,
         overlayVersion: Int,
@@ -521,7 +577,7 @@ class GlStreamPipeline(
         mirror: Boolean,
         drawSource: Boolean = true,
     ) {
-        buildMvpMatrix(mvpMatrix, viewWidth, viewHeight, rotationDegrees, mirror)
+        buildMvpMatrix(mvpMatrix, input.width, input.height, viewWidth, viewHeight, rotationDegrees)
         updateCameraTexCoords(cameraTexBuf, rotationDegrees, mirror)
 
         GLES20.glViewport(0, 0, viewWidth, viewHeight)
@@ -533,7 +589,7 @@ class GlStreamPipeline(
         }
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        if (drawSource) drawSourceQuad(texTransform)
+        if (drawSource) drawSourceQuad(input.texId, texTransform)
 
         if (overlay != null) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
@@ -560,10 +616,10 @@ class GlStreamPipeline(
         }
     }
 
-    private fun drawSourceQuad(texTransform: FloatArray) {
+    private fun drawSourceQuad(texId: Int, texTransform: FloatArray) {
         GLES20.glUseProgram(cameraProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
         GLES20.glUniform1i(camSamplerLoc, 0)
         GLES20.glUniformMatrix4fv(camTexMatLoc, 1, false, texTransform, 0)
         GLES20.glUniformMatrix4fv(camMvpLoc, 1, false, mvpMatrix, 0)
@@ -590,10 +646,11 @@ class GlStreamPipeline(
 
     private fun buildMvpMatrix(
         outMatrix: FloatArray,
+        sourceWidth: Int,
+        sourceHeight: Int,
         viewWidth: Int,
         viewHeight: Int,
         rotationDegrees: Int,
-        mirror: Boolean,
     ) {
         val srcW = sourceWidth.coerceAtLeast(1)
         val srcH = sourceHeight.coerceAtLeast(1)
@@ -750,6 +807,27 @@ class GlStreamPipeline(
                 gl_FragColor = texture2D(uTexture, vTexCoord);
             }
         """
+    }
+}
+
+/** One producer's input: its own OES texture, SurfaceTexture and Surface, and the frame size it delivers. */
+private class VideoInput(val texId: Int, val surfaceTexture: SurfaceTexture) {
+    val surface = Surface(surfaceTexture)
+    @Volatile var width: Int = 0
+        private set
+    @Volatile var height: Int = 0
+        private set
+
+    fun setSize(width: Int, height: Int) {
+        this.width = width
+        this.height = height
+    }
+
+    /** GL thread, with the context current. */
+    fun release() {
+        surfaceTexture.release()
+        surface.release()
+        GLES20.glDeleteTextures(1, intArrayOf(texId), 0)
     }
 }
 

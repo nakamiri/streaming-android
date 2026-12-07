@@ -669,7 +669,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val videoFromRtmp = s.camera.videoSource == VideoSourceMode.RTMP_RECEIVE
         val audioFromRtmp = s.audio.inputMode == AudioInputMode.RTMP_RECEIVE
         if (videoFromRtmp) {
-            // The stream screen keeps the camera bound while live; the decoder needs the same input Surface.
+            // The stream screen keeps the camera bound while live; stop it so it does not run behind the RTMP picture.
             val provider = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(getApplication<Application>())
             provider.addListener(
                 { try { provider.get().unbindAll() } catch (_: Exception) {} },
