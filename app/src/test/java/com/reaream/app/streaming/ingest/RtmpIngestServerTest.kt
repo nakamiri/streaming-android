@@ -201,6 +201,17 @@ class RtmpIngestServerTest {
     }
 
     @Test
+    fun `socket that fails to bind is closed`() {
+        val failing = object : ServerSocket() {
+            override fun bind(endpoint: java.net.SocketAddress?) = throw java.net.BindException("in use")
+        }
+        server = RtmpIngestServer(port, listener, callbacks, {}, 10_000) { failing }.also { it.start() }
+
+        assertTrue(failing.isClosed)
+        assertTrue(callbacks.events.single().startsWith("error:"))
+    }
+
+    @Test
     fun `server can listen again on the same port after stop`() {
         startServer().stop()
 
