@@ -1022,6 +1022,12 @@ fun CameraBinding(
         glPipeline.setFrontCamera(useFrontCamera)
     }
 
+    val frontCamera by rememberUpdatedState(useFrontCamera)
+    // The binding may carry a limited frame rate itself, so lifting a limit sets the stream's own rate, not nothing.
+    fun directFpsRange(limit: Int): Range<Int>? =
+        if (limit > 0) Range(limit, limit)
+        else engine.getCurrentConfig()?.let { findTargetFpsRange(cameraManager, frontCamera, it.fps) }
+
     DisposableEffect(lifecycleOwner, engine) {
         var live = engine.state.value.let { it.isStreaming || it.isConnecting }
         fun screenStarted() = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
@@ -1030,25 +1036,17 @@ fun CameraBinding(
         fun applyBackgroundFpsLimit(limit: Int) {
             if (limit == backgroundFpsLimit) return
             backgroundFpsLimit = limit
-            val camera = cameraInstance ?: return
-            val control = androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl)
-            if (limit > 0) {
-                control.setCaptureRequestOptions(
-                    androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
-                        .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(limit, limit))
-                        .build(),
-                )
-            } else {
-                control.clearCaptureRequestOptions()
-            }
-            Log.i("CameraPreview", "Background capture fps limit: $limit")
+            setBoundCameraFpsRange(cameraInstance ?: return, directFpsRange(limit))
         }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             // A destroyed activity must not leave the camera running behind it.
             val destroyed = event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
             streamCameraLifecycle.update(screenStarted(), live && !destroyed)
             // Back on screen the camera is bound again with the limit, which the direct option would override.
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) applyBackgroundFpsLimit(0)
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START && backgroundFpsLimit != 0) {
+                backgroundFpsLimit = 0
+                cameraInstance?.let { setBoundCameraFpsRange(it, null) }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         val liveJob = lifecycleOwner.lifecycleScope.launch {
@@ -1170,15 +1168,48 @@ fun CameraBinding(
                 try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
             }
             if (engine.state.value.let { it.isStreaming || it.isConnecting }) {
+                val camera = cameraInstance
                 pendingCameraRelease = lifecycleOwner.lifecycleScope.launch {
-                    engine.state.first { !it.isStreaming && !it.isConnecting }
-                    unbind()
+                    // Nothing rebinds the camera while this screen is away, so a thermal limit goes straight to it.
+                    var limit = engine.state.value.captureFpsLimit
+                    var direct = false
+                    try {
+                        engine.state.first { state ->
+                            val live = state.isStreaming || state.isConnecting
+                            if (live && camera != null && state.captureFpsLimit != limit) {
+                                limit = state.captureFpsLimit
+                                setBoundCameraFpsRange(camera, directFpsRange(limit))
+                                direct = true
+                            }
+                            !live
+                        }
+                        unbind()
+                    } finally {
+                        // The next binding carries the limit itself, and the direct option would override it.
+                        if (direct && camera != null) setBoundCameraFpsRange(camera, null)
+                    }
                 }
             } else {
                 unbind()
             }
         }
     }
+}
+
+/** Sets the frame rate of an already bound camera without binding it again; null removes what was set here. */
+@OptIn(markerClass = [ExperimentalCamera2Interop::class])
+private fun setBoundCameraFpsRange(camera: androidx.camera.core.Camera, range: Range<Int>?) {
+    val control = androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl)
+    if (range != null) {
+        control.setCaptureRequestOptions(
+            androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+                .build(),
+        )
+    } else {
+        control.clearCaptureRequestOptions()
+    }
+    Log.i("CameraPreview", "Direct capture fps range: $range")
 }
 
 /**
