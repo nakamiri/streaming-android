@@ -98,6 +98,14 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `two audio edits sent before either is saved both stay`() {
+        viewModel.updateAudioSettings { it.copy(muted = true) }
+        viewModel.updateAudioSettings { it.copy(gain = 2f) }
+
+        await { viewModel.settings.value.audio == AudioSettings(muted = true, gain = 2f) }
+    }
+
+    @Test
     fun `a foreground service refused in the background stops the start with an error`() {
         val backgroundApp = startInBackground(StreamConfig(url = "rtmp://example.invalid/live", streamKey = "dummy"))
 

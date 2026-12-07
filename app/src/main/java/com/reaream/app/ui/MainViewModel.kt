@@ -688,14 +688,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateAudioSettings(audio: AudioSettings) {
-        // The screen sends a copy of what it last showed; only the field it changed may overwrite the stored one.
-        val shown = settings.value.audio
+    fun updateAudioSettings(edit: (AudioSettings) -> AudioSettings) {
         viewModelScope.launch {
             lateinit var previous: AudioSettings
             val updated = settingsRepo.update {
                 previous = it.audio
-                it.copy(audio = withAudioEdit(shown, audio, it.audio))
+                it.copy(audio = edit(it.audio))
             }.audio
 
             audioCapture.isMuted = updated.muted
@@ -912,15 +910,6 @@ internal fun audioModeAfterVideoSourceChange(
 /** The Twitch channel whose chat a live stream shows, or null for none. */
 internal fun twitchChatChannel(chat: ChatSettings): String? =
     chat.twitchChannelName.trim().takeIf { chat.enabled && it.isNotEmpty() }
-
-/** [current] with the fields that differ between [shown] and [edited] taken from [edited]. */
-internal fun withAudioEdit(shown: AudioSettings, edited: AudioSettings, current: AudioSettings): AudioSettings =
-    AudioSettings(
-        muted = if (edited.muted != shown.muted) edited.muted else current.muted,
-        gain = if (edited.gain != shown.gain) edited.gain else current.gain,
-        inputMode = if (edited.inputMode != shown.inputMode) edited.inputMode else current.inputMode,
-        toneFrequencyHz = if (edited.toneFrequencyHz != shown.toneFrequencyHz) edited.toneFrequencyHz else current.toneFrequencyHz,
-    )
 
 /** Selected index after removing [deletedIndex], so the selection stays on the same stream. */
 internal fun selectedIndexAfterDelete(selectedIndex: Int, deletedIndex: Int, remainingCount: Int): Int {

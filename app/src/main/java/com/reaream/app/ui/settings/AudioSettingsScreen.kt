@@ -19,7 +19,7 @@ fun AudioSettingsScreen(
     audio: AudioSettings,
     isStreaming: Boolean,
     onBack: () -> Unit,
-    onUpdate: (AudioSettings) -> Unit,
+    onUpdate: ((AudioSettings) -> AudioSettings) -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -50,7 +50,7 @@ fun AudioSettingsScreen(
                 title = "Mute Audio",
                 subtitle = "Mute the current audio source",
                 checked = audio.muted,
-                onCheckedChange = { onUpdate(audio.copy(muted = it)) },
+                onCheckedChange = { onUpdate { a -> a.copy(muted = it) } },
             )
 
             ListItem(
@@ -62,7 +62,7 @@ fun AudioSettingsScreen(
                             AudioInputMode.entries.forEachIndexed { index, mode ->
                                 SegmentedButton(
                                     selected = audio.inputMode == mode,
-                                    onClick = { onUpdate(audio.copy(inputMode = mode)) },
+                                    onClick = { onUpdate { it.copy(inputMode = mode) } },
                                     shape = SegmentedButtonDefaults.itemShape(
                                         index = index,
                                         count = AudioInputMode.entries.size,
@@ -85,7 +85,7 @@ fun AudioSettingsScreen(
                             Slider(
                                 value = audio.toneFrequencyHz.toFloat(),
                                 onValueChange = {
-                                    onUpdate(audio.copy(toneFrequencyHz = it.toInt()))
+                                    onUpdate { a -> a.copy(toneFrequencyHz = it.toInt()) }
                                 },
                                 valueRange = 220f..2000f,
                             )
@@ -101,7 +101,7 @@ fun AudioSettingsScreen(
                         Text("${String.format(Locale.getDefault(), "%.1f", audio.gain)}x")
                         Slider(
                             value = audio.gain,
-                            onValueChange = { onUpdate(audio.copy(gain = it)) },
+                            onValueChange = { onUpdate { a -> a.copy(gain = it) } },
                             valueRange = 0f..4f,
                         )
                     }
