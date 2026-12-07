@@ -24,7 +24,6 @@ fun ChatSettingsScreen(
 ) {
     // Not keyed on chat: saving the switch would otherwise reset text typed but not yet saved.
     var twitchChannel by remember { mutableStateOf(chat.twitchChannelName) }
-    var youtubeVideoId by remember { mutableStateOf(chat.youtubeVideoId) }
     var fontSize by remember { mutableStateOf(chat.fontSize.toString()) }
     // Kept here too: the save on back would otherwise write the value from before a switch change not yet saved.
     var enabled by remember { mutableStateOf(chat.enabled) }
@@ -32,7 +31,6 @@ fun ChatSettingsScreen(
         chat.copy(
             enabled = enabled,
             twitchChannelName = twitchChannel.trim(),
-            youtubeVideoId = youtubeVideoId.trim(),
             fontSize = (fontSize.toIntOrNull() ?: 14).coerceIn(8, 48),
         )
     }
@@ -78,18 +76,6 @@ fun ChatSettingsScreen(
                 value = twitchChannel,
                 onValueChange = { twitchChannel = it },
                 label = { Text("Channel Name") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-
-            HorizontalDivider()
-
-            Text("YouTube", style = MaterialTheme.typography.titleMedium)
-
-            OutlinedTextField(
-                value = youtubeVideoId,
-                onValueChange = { youtubeVideoId = it },
-                label = { Text("Video ID") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
