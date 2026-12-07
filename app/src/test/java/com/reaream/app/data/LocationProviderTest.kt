@@ -9,6 +9,7 @@ import android.os.Looper
 import org.robolectric.RuntimeEnvironment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -16,6 +17,13 @@ import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class LocationProviderTest {
+
+    private var provider: LocationProvider? = null
+
+    @After
+    fun tearDown() {
+        provider?.release()
+    }
 
     @Test
     fun `location turned on after start still delivers updates`() {
@@ -26,7 +34,7 @@ class LocationProviderTest {
         shadowManager.setProviderEnabled(LocationManager.GPS_PROVIDER, false)
         shadowManager.setProviderEnabled(LocationManager.FUSED_PROVIDER, false)
 
-        val provider = LocationProvider(app)
+        val provider = LocationProvider(app).also { provider = it }
         provider.startUpdates()
         assertNull(provider.location.value)
 
@@ -40,6 +48,5 @@ class LocationProviderTest {
         shadowOf(Looper.getMainLooper()).idle()
 
         assertEquals(35.6814, provider.location.value!!.latitude, 1e-9)
-        provider.release()
     }
 }

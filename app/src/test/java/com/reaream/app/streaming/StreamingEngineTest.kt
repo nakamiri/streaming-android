@@ -4,12 +4,22 @@ import com.reaream.app.data.model.StreamConfig
 import com.reaream.app.streaming.StreamingEngine.ConnectionQuality
 import com.reaream.app.streaming.StreamingEngine.StreamState
 import org.junit.Assert.*
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class StreamingEngineTest {
+
+    private val engines = mutableListOf<StreamingEngine>()
+
+    private fun newEngine() = StreamingEngine().also { engines += it }
+
+    @After
+    fun tearDown() {
+        engines.forEach { it.release() }
+    }
 
     @Test
     fun `default stream state is not streaming`() {
@@ -42,11 +52,10 @@ class StreamingEngineTest {
 
     @Test
     fun `initial engine state is idle`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
         val state = engine.state.value
         assertFalse(state.isStreaming)
         assertFalse(state.isConnecting)
-        engine.release()
     }
 
     @Test
@@ -69,21 +78,19 @@ class StreamingEngineTest {
 
     @Test
     fun `stopStreaming on idle engine does not crash`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
         engine.stopStreaming()
         assertFalse(engine.state.value.isStreaming)
-        engine.release()
     }
 
     @Test
     fun `release on idle engine does not crash`() {
-        val engine = StreamingEngine()
-        engine.release()
+        StreamingEngine().release()
     }
 
     @Test
     fun `startStreaming with blank URL sets error`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
         val config = StreamConfig(url = "", streamKey = "key123")
 
         engine.startStreaming(config)
@@ -93,23 +100,21 @@ class StreamingEngineTest {
         assertFalse(state.isConnecting)
         assertNotNull(state.error)
         assertTrue(state.error!!.contains("URL"))
-        engine.release()
     }
 
     @Test
     fun `startStreaming with whitespace-only URL sets error`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
         val config = StreamConfig(url = "   ")
 
         engine.startStreaming(config)
 
         assertNotNull(engine.state.value.error)
-        engine.release()
     }
 
     @Test
     fun `clearError removes error from state`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
         val config = StreamConfig(url = "")
 
         engine.startStreaming(config) // Sets error
@@ -117,12 +122,11 @@ class StreamingEngineTest {
 
         engine.clearError()
         assertNull(engine.state.value.error)
-        engine.release()
     }
 
     @Test
     fun `double startStreaming with blank URL does not duplicate error`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
         val config = StreamConfig(url = "")
 
         engine.startStreaming(config)
@@ -132,28 +136,25 @@ class StreamingEngineTest {
         val error2 = engine.state.value.error
 
         assertEquals(error1, error2)
-        engine.release()
     }
 
     @Test
     fun `onAudioData does nothing when not streaming`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
         val data = ByteArray(1024)
 
         // Should not throw
         engine.onAudioData(data, 0L, 0f, 0f)
-        engine.release()
     }
 
     @Test
     fun `showError updates state without starting stream`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
 
         engine.showError("boom")
 
         assertEquals("boom", engine.state.value.error)
         assertFalse(engine.state.value.isStreaming)
-        engine.release()
     }
 
     @Test
@@ -227,13 +228,12 @@ class StreamingEngineTest {
 
     @Test
     fun `updateLiveStreamConfig stores latest config when idle`() {
-        val engine = StreamingEngine()
+        val engine = newEngine()
         val config = StreamConfig(videoBitrate = 6500, audioBitrate = 160, adaptiveBitrate = true)
 
         engine.updateLiveStreamConfig(config)
 
         assertEquals(config, engine.getCurrentConfig())
-        engine.release()
     }
 
     @Test
