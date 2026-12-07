@@ -78,7 +78,11 @@ class RtmpIngestControllerTest {
         }
     }
 
-    private class FakeServer(val port: Int) : RtmpIngestServerHandle {
+    private class FakeServer(
+        val port: Int,
+        val listener: RtmpPublishListener,
+        val callbacks: RtmpIngestServer.Callbacks,
+    ) : RtmpIngestServerHandle {
         var started = false
         var stopped = false
 
@@ -127,7 +131,7 @@ class RtmpIngestControllerTest {
             onPcm = {},
             addressProvider = { listOf(IngestAddresses.InterfaceAddress("wlan0", "192.168.43.1")) },
             decoderFactory = factory,
-            serverFactory = { port, _, _ -> FakeServer(port).also { servers += it } },
+            serverFactory = { port, listener, callbacks -> FakeServer(port, listener, callbacks).also { servers += it } },
             logger = SilentLogger,
             nanoTime = { nowNs },
             autoTick = false,
@@ -605,5 +609,43 @@ class RtmpIngestControllerTest {
 
         controller.tick()
         assertEquals(30, status.receivedFps)
+    }
+
+    // --- calls that arrive after stop ---
+
+    @Test
+    fun `session still delivering after stop configures no decoder`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        val old = servers.single()
+        old.callbacks.onClientConnected("192.168.43.20")
+        old.listener.onPublishStart("live", "stream")
+
+        controller.stop()
+        old.listener.onPublishStart("live", "stream")
+        old.listener.onVideo(h264, 0)
+        old.listener.onAudio(aac, 0)
+        old.callbacks.onClientConnected("192.168.43.20")
+
+        assertTrue(factory.video.isEmpty())
+        assertTrue(factory.audio.isEmpty())
+        assertEquals(Phase.STOPPED, status.phase)
+    }
+
+    @Test
+    fun `old server cannot disturb the server started after it`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        val old = servers.single()
+        controller.start(1936, decodeVideo = true, decodeAudio = true)
+        val current = servers.last()
+        current.callbacks.onClientConnected("192.168.43.21")
+        current.listener.onPublishStart("live", "stream")
+        current.listener.onVideo(h264, 0)
+
+        old.callbacks.onClientDisconnected("192.168.43.20", "reset")
+        old.listener.onPublishStop()
+
+        assertFalse(factory.video.single().released)
+        assertEquals(Phase.RECEIVING, status.phase)
+        assertEquals("192.168.43.21", status.clientAddress)
     }
 }
