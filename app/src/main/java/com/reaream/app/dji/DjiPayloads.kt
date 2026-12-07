@@ -27,7 +27,7 @@ enum class DjiModel(
 
     companion object {
         /** Bluetooth company IDs that DJI cameras advertise with. */
-        val COMPANY_IDS = intArrayOf(0x08AA, 0xF7AA)
+        val COMPANY_IDS = listOf(0x08AA, 0xF7AA)
 
         /** [data] is the manufacturer data after the company ID, as Android's ScanRecord returns it. */
         fun fromManufacturerData(data: ByteArray): DjiModel {
