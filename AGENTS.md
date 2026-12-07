@@ -232,6 +232,7 @@ GOOD が 10 秒続くと 1.5 倍に上げ、設定ビットレートに達した
 - [ ] H.265 (HEVC) エンコード
 - [ ] 4K 解像度での配信
 - [ ] Twitch チャット表示
+- [ ] DJI カメラの操作で Osmo Action 4 以外の機種（Osmo Action 2/3/5 Pro/6、Osmo Pocket 3/4/4 Pro、Osmo 360）。Moblin の実装どおりに移植しただけで、手元に実機が無い
 
 #### 実機テスト予定
 - [x] トーチ（ライト）（Pixel 7 で確認済み）
@@ -298,6 +299,23 @@ ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency
 
 # 受信・デコードのログ
 adb logcat -d -s "RtmpIngest:*" "RtmpIngestDecoder:*"
+```
+
+#### DJI カメラの操作（Settings > DJI カメラ）
+
+DJI のアクションカメラに Bluetooth で指示を送り、この端末の受信 URL へ RTMP 配信させる。DJI Mimo アプリでのライブ配信設定の代わりになる。プロトコルは Moblin（MIT）からの移植で、`com.reaream.app.dji` にある。ライセンス表記は Settings > オープンソースライセンス。
+
+- 使えるのは Video Source が RTMP Receive のときだけ
+- 「カメラを探す」で付近の DJI カメラを一覧し、タップで選ぶ。初回は「付近のデバイス」の権限を求める
+- カメラがつなぐ Wi-Fi のネットワーク名とパスワードは、ユーザーが自分で入れる。テザリングで受けるならテザリングのもの。パスワードは EncryptedSharedPreferences（`dji_camera`）に入れ、バックアップから外している
+- 「カメラの配信を開始」の流れ: 検索 → 接続 → ペアリング確認 → 配信の準備 → Wi-Fi 設定 → 手ブレ補正の設定（対応機種のみ）→ 配信開始。初回はカメラの画面でペアリングを許可する
+- 送り先は受信 URL から選ぶ（既定は一覧の先頭。テザリング中はテザリング側が先頭）
+- 解像度・ビットレート・手ブレ補正（Osmo Action 4 など）・フレームレートとコーデック（対応機種のみ）を選べる。Osmo Action 4 のフレームレートは 30fps 固定
+- 開始から 60 秒で配信が始まらなければ、その時点の段階に合わせた理由を出して止める
+- Wi-Fi のパスワードを含むフレームはログに出さない
+
+```bash
+adb logcat -d -s "DjiCamera:*"
 ```
 
 ### テストサイクル（一連の流れ）
