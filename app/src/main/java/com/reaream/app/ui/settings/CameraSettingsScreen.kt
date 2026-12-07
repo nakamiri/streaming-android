@@ -7,12 +7,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
@@ -224,25 +228,34 @@ private fun VideoSourceSection(
 
     if (camera.videoSource != VideoSourceMode.RTMP_RECEIVE) return
 
+    val focusManager = LocalFocusManager.current
+
     var portText by remember(camera.rtmpReceivePort) { mutableStateOf(camera.rtmpReceivePort.toString()) }
     val parsedPort = portText.toIntOrNull()
     val portValid = parsedPort != null && parsedPort in IngestAddresses.MIN_PORT..IngestAddresses.MAX_PORT
+    // Saving restarts the receive server, so the port is saved once typing ends, not on each digit.
+    val commitPort = {
+        if (portValid && parsedPort != camera.rtmpReceivePort) onUpdate(camera.copy(rtmpReceivePort = parsedPort!!))
+    }
+    var portFocused by remember { mutableStateOf(false) }
     ListItem(
         headlineContent = { Text("RTMP Receive Port") },
         supportingContent = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = portText,
-                    onValueChange = { value ->
-                        portText = value.filter(Char::isDigit).take(5)
-                        val port = portText.toIntOrNull()
-                        if (port != null && port in IngestAddresses.MIN_PORT..IngestAddresses.MAX_PORT) {
-                            onUpdate(camera.copy(rtmpReceivePort = port))
-                        }
+                    onValueChange = { value -> portText = value.filter(Char::isDigit).take(5) },
+                    modifier = Modifier.onFocusChanged { state ->
+                        if (portFocused && !state.isFocused) commitPort()
+                        portFocused = state.isFocused
                     },
                     singleLine = true,
                     isError = !portValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        commitPort()
+                        focusManager.clearFocus()
+                    }),
                     supportingText = {
                         Text("${IngestAddresses.MIN_PORT}-${IngestAddresses.MAX_PORT} (default ${IngestAddresses.DEFAULT_PORT})")
                     },
