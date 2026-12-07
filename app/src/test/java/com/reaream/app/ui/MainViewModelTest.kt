@@ -9,23 +9,27 @@ import androidx.lifecycle.viewModelScope
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.reaream.app.data.SettingsRepository
+import com.reaream.app.data.YouTubeApiClient
+import com.reaream.app.data.model.AuthType
 import com.reaream.app.data.model.AppSettings
 import com.reaream.app.data.model.AudioInputMode
 import com.reaream.app.data.model.AudioSettings
 import com.reaream.app.data.model.StreamConfig
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkAll
+import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -95,26 +99,82 @@ class MainViewModelTest {
 
     @Test
     fun `a foreground service refused in the background stops the start with an error`() {
+        val backgroundApp = startInBackground(StreamConfig(url = "rtmp://example.invalid/live", streamKey = "dummy"))
+
+        viewModel.toggleStreaming()
+        pause()
+
+        verify(exactly = 1) { backgroundApp.startForegroundService(any()) }
+        val state = viewModel.streamState.value
+        assertFalse(state.isConnecting || state.isStreaming)
+        assertTrue(state.error.orEmpty().contains("バックグラウンド"))
+    }
+
+    @Test
+    fun `a broadcast that YouTube does not end keeps its id and says so`() {
+        startYouTubeBroadcast()
+        coEvery { anyConstructed<YouTubeApiClient>().transitionBroadcast("b1", "complete") } returns
+            Result.failure(Exception("refused"))
+
+        viewModel.confirmStop(endBroadcast = true)
+        await { viewModel.youtubeSetupError.value != null }
+
+        assertEquals("b1", viewModel.youtubeBroadcastId.value)
+    }
+
+    @Test
+    fun `an ended broadcast is forgotten`() {
+        startYouTubeBroadcast()
+        coEvery { anyConstructed<YouTubeApiClient>().transitionBroadcast("b1", "complete") } returns Result.success(Unit)
+
+        viewModel.confirmStop(endBroadcast = true)
+        await { viewModel.youtubeBroadcastId.value == null }
+    }
+
+    @Test
+    fun `an end that finishes after the same broadcast was started again leaves the new start alone`() {
+        startYouTubeBroadcast()
+        val ending = CompletableDeferred<Result<Unit>>()
+        coEvery { anyConstructed<YouTubeApiClient>().transitionBroadcast("b1", "complete") } coAnswers { ending.await() }
+
+        viewModel.confirmStop(endBroadcast = true)
+        pause()
+        viewModel.toggleStreaming()
+        await { !viewModel.startPending.value }
+        ending.complete(Result.success(Unit))
+        pause()
+
+        assertEquals("b1", viewModel.youtubeBroadcastId.value)
+    }
+
+    /** A view model whose foreground service start is refused, as for an app in the background. */
+    private fun startInBackground(stream: StreamConfig): Application {
         val backgroundApp = spyk(app)
         every { backgroundApp.startForegroundService(any()) } throws IllegalStateException("not allowed")
         viewModel.viewModelScope.cancel()
         runBlocking {
             SettingsRepository(app).update {
-                AppSettings(
-                    streams = listOf(StreamConfig(url = "rtmp://example.invalid/live", streamKey = "dummy")),
-                    audio = AudioSettings(inputMode = AudioInputMode.TEST_TONE),
-                )
+                AppSettings(streams = listOf(stream), audio = AudioSettings(inputMode = AudioInputMode.TEST_TONE))
             }
         }
         viewModel = MainViewModel(backgroundApp)
         await { viewModel.settings.value.audio.inputMode == AudioInputMode.TEST_TONE }
+        return backgroundApp
+    }
+
+    /** Starts the saved broadcast b1; the stream itself stops at the refused service, after the id is taken. */
+    private fun startYouTubeBroadcast() {
+        mockkConstructor(YouTubeApiClient::class)
+        coEvery { anyConstructed<YouTubeApiClient>().listBroadcasts("upcoming") } returns
+            Result.success(listOf(YouTubeApiClient.BroadcastInfo("b1", "Prepared", "ready")))
+        coEvery { anyConstructed<YouTubeApiClient>().listBroadcasts("active") } returns Result.success(emptyList())
+        coEvery {
+            anyConstructed<YouTubeApiClient>().setupAndGetIngestion(any(), any(), any(), any(), any(), any(), any(), any())
+        } returns Result.success("b1" to YouTubeApiClient.StreamIngestion("rtmp://example.invalid/live", "dummy", "s1"))
+        startInBackground(StreamConfig(authType = AuthType.YOUTUBE_OAUTH, youtubeBroadcastId = "b1"))
 
         viewModel.toggleStreaming()
-        pause()
-
-        val state = viewModel.streamState.value
-        assertFalse(state.isConnecting || state.isStreaming)
-        assertNotNull(state.error)
+        await { viewModel.youtubeBroadcastId.value == "b1" && !viewModel.startPending.value }
     }
 
     private class Collector(val received: MutableList<Uri>, val stop: () -> Unit)
