@@ -183,8 +183,26 @@ class IngestSupportTest {
     fun `audio pacer drops input that runs far ahead of real time`() {
         val pacer = ExternalAudioPacer(sampleRate = 44_100)
 
-        assertFalse(pacer.shouldDrop(elapsedNs = 1_000_000_000L, framesCaptured = 44_100 + 22_000))
-        assertTrue(pacer.shouldDrop(elapsedNs = 1_000_000_000L, framesCaptured = 44_100 + 23_000))
+        assertEquals(1024, pacer.framesToDrop(elapsedNs = 1_000_000_000L, framesCaptured = 44_100 + 23_000, frames = 1024))
+    }
+
+    @Test
+    fun `audio pacer trims a small share while ahead of the target`() {
+        val pacer = ExternalAudioPacer(sampleRate = 44_100)
+
+        assertEquals(0, pacer.framesToDrop(elapsedNs = 1_000_000_000L, framesCaptured = 44_100 + 4_410, frames = 1024))
+        // 400 ms ahead: 1 frame in 20.
+        assertEquals(51, pacer.framesToDrop(elapsedNs = 1_000_000_000L, framesCaptured = 44_100 + 17_640, frames = 1024))
+        // Just over the target: never more than the excess.
+        assertEquals(9, pacer.framesToDrop(elapsedNs = 1_000_000_000L, framesCaptured = 44_100 + 4_420, frames = 1024))
+    }
+
+    @Test
+    fun `frames are dropped spread over the buffer`() {
+        val pcm = pcm16(*IntArray(10) { it })
+
+        assertArrayEquals(pcm16(0, 1, 2, 3, 5, 6, 7, 8), dropFramesEvenly(pcm, frames = 10, bytesPerFrame = 2, drop = 2))
+        assertArrayEquals(pcm, dropFramesEvenly(pcm, frames = 10, bytesPerFrame = 2, drop = 0))
     }
 
     private fun pcm16(vararg samples: Int): ByteArray {

@@ -1088,7 +1088,7 @@ fun CameraBinding(
             try {
                 cameraProvider.unbindAll()
                 if (!cameraEnabled) {
-                    // Video comes from RTMP: the decoder owns the pipeline's input Surface.
+                    // Video comes from RTMP: the camera would only feed frames the pipeline throws away.
                     cameraInstance = null
                     return@addListener
                 }
@@ -1147,24 +1147,19 @@ fun CameraBinding(
                 preview.setSurfaceProvider(glPipeline.glExecutor) { request ->
                     val size = request.resolution
                     Log.i("CameraPreview", "Surface request resolution=${size.width}x${size.height}")
-                    val surface = glPipeline.prepareCameraSurface(size.width, size.height)
-                    if (surface != null) {
-                        request.setTransformationInfoListener(glPipeline.glExecutor) { info ->
-                            val resolvedRotation = when {
-                                info.rotationDegrees != 0 -> info.rotationDegrees
-                                glPipeline.fallbackRotation != 0 -> glPipeline.fallbackRotation
-                                else -> 0
-                            }
-                            glPipeline.cameraRotation = resolvedRotation
-                            Log.i(
-                                "CameraPreview",
-                                "TransformationInfo rotation=${info.rotationDegrees} resolved=$resolvedRotation fallback=${glPipeline.fallbackRotation}",
-                            )
+                    request.setTransformationInfoListener(glPipeline.glExecutor) { info ->
+                        val resolvedRotation = when {
+                            info.rotationDegrees != 0 -> info.rotationDegrees
+                            glPipeline.fallbackRotation != 0 -> glPipeline.fallbackRotation
+                            else -> 0
                         }
-                        request.provideSurface(surface, glPipeline.glExecutor) { /* released */ }
-                    } else {
-                        request.willNotProvideSurface()
+                        glPipeline.cameraRotation = resolvedRotation
+                        Log.i(
+                            "CameraPreview",
+                            "TransformationInfo rotation=${info.rotationDegrees} resolved=$resolvedRotation fallback=${glPipeline.fallbackRotation}",
+                        )
                     }
+                    glPipeline.provideCameraSurface(request)
                 }
 
                 val camera = cameraProvider.bindToLifecycle(streamCameraLifecycle, cameraSelector, preview)

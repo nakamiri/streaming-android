@@ -449,9 +449,9 @@ fun StreamEditScreen(
             }
 
             when {
-                protocol == StreamProtocol.RIST -> {
+                protocol == StreamProtocol.RIST || protocol == StreamProtocol.SRT -> {
                     Text(
-                        text = "RIST はまだ実装されていません。保存できません。",
+                        text = "${protocol.displayName} はまだ実装されていません。保存できません。",
                         color = MaterialTheme.colorScheme.error,
                         fontSize = 12.sp,
                     )

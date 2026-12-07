@@ -7,12 +7,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
@@ -222,27 +228,45 @@ private fun VideoSourceSection(
         },
     )
 
+    // Above the return: the save on leaving runs after the composition that drops this section.
+    val latestCamera by rememberUpdatedState(camera)
+    val latestOnUpdate by rememberUpdatedState(onUpdate)
+
     if (camera.videoSource != VideoSourceMode.RTMP_RECEIVE) return
+
+    val focusManager = LocalFocusManager.current
 
     var portText by remember(camera.rtmpReceivePort) { mutableStateOf(camera.rtmpReceivePort.toString()) }
     val parsedPort = portText.toIntOrNull()
     val portValid = parsedPort != null && parsedPort in IngestAddresses.MIN_PORT..IngestAddresses.MAX_PORT
+    // Focus loss and leaving can both fire before the saved port comes back, so the same port is sent once.
+    val sentPort = remember { intArrayOf(0) }
+    // Saving restarts the receive server, so the port is saved once typing ends, not on each digit.
+    val commitPort = {
+        val current = latestCamera
+        if (portValid && parsedPort != current.rtmpReceivePort && parsedPort != sentPort[0]) {
+            sentPort[0] = parsedPort!!
+            latestOnUpdate(current.copy(rtmpReceivePort = parsedPort))
+        }
+    }
+    val latestCommitPort by rememberUpdatedState(commitPort)
+    DisposableEffect(Unit) { onDispose { latestCommitPort() } }
+    var portFocused by remember { mutableStateOf(false) }
     ListItem(
         headlineContent = { Text("RTMP Receive Port") },
         supportingContent = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = portText,
-                    onValueChange = { value ->
-                        portText = value.filter(Char::isDigit).take(5)
-                        val port = portText.toIntOrNull()
-                        if (port != null && port in IngestAddresses.MIN_PORT..IngestAddresses.MAX_PORT) {
-                            onUpdate(camera.copy(rtmpReceivePort = port))
-                        }
+                    onValueChange = { value -> portText = value.filter(Char::isDigit).take(5) },
+                    modifier = Modifier.onFocusChanged { state ->
+                        if (portFocused && !state.isFocused) commitPort()
+                        portFocused = state.isFocused
                     },
                     singleLine = true,
                     isError = !portValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     supportingText = {
                         Text("${IngestAddresses.MIN_PORT}-${IngestAddresses.MAX_PORT} (default ${IngestAddresses.DEFAULT_PORT})")
                     },

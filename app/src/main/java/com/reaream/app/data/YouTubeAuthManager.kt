@@ -12,6 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -50,6 +52,14 @@ private val UNDECRYPTABLE = setOf(
 private fun isUndecryptable(error: Throwable): Boolean =
     generateSequence(error) { it.cause }.take(8).any { it.javaClass.name in UNDECRYPTABLE }
 
+/** Google's answer when the refresh token is revoked or expired: only a new sign-in helps. */
+internal fun isInvalidGrant(code: Int, body: String): Boolean =
+    code == 400 && try {
+        Json.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.content == "invalid_grant"
+    } catch (_: Exception) {
+        false
+    }
+
 class YouTubeAuthManager(private val context: Context) {
 
     companion object {
@@ -71,6 +81,8 @@ class YouTubeAuthManager(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = OkHttpClient()
+    // One token request at a time: a refresh finishing after a sign-in would store the old account's token.
+    private val tokenMutex = Mutex()
 
     // A store whose keystore key is gone (data restored after a reinstall or on another device) means signed out.
     private val prefs: SharedPreferences = openOrReset(
@@ -155,7 +167,7 @@ class YouTubeAuthManager(private val context: Context) {
             return false
         }
 
-        return exchangeCodeForTokens(code, codeVerifier)
+        return tokenMutex.withLock { exchangeCodeForTokens(code, codeVerifier) }
     }
 
     private suspend fun exchangeCodeForTokens(code: String, codeVerifier: String): Boolean =
@@ -212,16 +224,21 @@ class YouTubeAuthManager(private val context: Context) {
         }
 
     suspend fun getValidAccessToken(): String? {
-        val accessToken = prefs.getString(KEY_ACCESS_TOKEN, null) ?: return null
-        val expiryTime = prefs.getLong(KEY_EXPIRY_TIME, 0)
-
-        if (System.currentTimeMillis() > expiryTime - 5 * 60 * 1000) {
-            return refreshAccessToken()
+        if (!isSignedIn()) return null
+        unexpiredAccessToken()?.let { return it }
+        return tokenMutex.withLock {
+            // Another caller may have refreshed while this one waited.
+            if (!isSignedIn()) null else unexpiredAccessToken() ?: refreshAccessToken()
         }
-
-        return accessToken
     }
 
+    private fun unexpiredAccessToken(): String? {
+        val accessToken = prefs.getString(KEY_ACCESS_TOKEN, null) ?: return null
+        val expiryTime = prefs.getLong(KEY_EXPIRY_TIME, 0)
+        return accessToken.takeIf { System.currentTimeMillis() <= expiryTime - 5 * 60 * 1000 }
+    }
+
+    /** Call with [tokenMutex] held. */
     private suspend fun refreshAccessToken(): String? = withContext(Dispatchers.IO) {
         val refreshToken = prefs.getString(KEY_REFRESH_TOKEN, null) ?: run {
             Log.e(TAG, "No refresh token, re-auth needed")
@@ -246,6 +263,10 @@ class YouTubeAuthManager(private val context: Context) {
 
             if (!response.isSuccessful) {
                 Log.e(TAG, "Token refresh failed: $responseBody")
+                if (isInvalidGrant(response.code, responseBody) && hasRefreshToken(refreshToken)) {
+                    Log.w(TAG, "Refresh token rejected, signing out")
+                    dropTokens()
+                }
                 return@withContext null
             }
 
@@ -253,6 +274,9 @@ class YouTubeAuthManager(private val context: Context) {
             val newAccessToken = jsonObj["access_token"]?.jsonPrimitive?.content
                 ?: return@withContext null
             val expiresIn = jsonObj["expires_in"]?.jsonPrimitive?.content?.toLongOrNull() ?: 3600
+
+            // Signed out while the request was out: the token belongs to no one now.
+            if (!hasRefreshToken(refreshToken)) return@withContext null
 
             prefs.edit()
                 .putString(KEY_ACCESS_TOKEN, newAccessToken)
@@ -265,6 +289,20 @@ class YouTubeAuthManager(private val context: Context) {
             Log.e(TAG, "Token refresh error", e)
             null
         }
+    }
+
+    private fun hasRefreshToken(refreshToken: String): Boolean =
+        prefs.getString(KEY_REFRESH_TOKEN, null) == refreshToken
+
+    // Keeps the code verifier: a sign-in already open in the browser still needs it.
+    private fun dropTokens() {
+        prefs.edit()
+            .remove(KEY_ACCESS_TOKEN)
+            .remove(KEY_REFRESH_TOKEN)
+            .remove(KEY_EXPIRY_TIME)
+            .remove(KEY_CHANNEL_NAME)
+            .apply()
+        _account.value = null
     }
 
     fun isSignedIn(): Boolean = prefs.getString(KEY_ACCESS_TOKEN, null) != null

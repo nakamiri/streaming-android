@@ -27,7 +27,6 @@ import com.reaream.app.streaming.ingest.RtmpIngestStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -70,6 +69,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentYoutubeBroadcastId: String?
         get() = _youtubeBroadcastId.value
         set(value) { _youtubeBroadcastId.value = value }
+    // Counts YouTube starts, so a broadcast end that finishes late leaves a newer start alone even on the same id.
+    private var youtubeSession = 0
+    /** Audio capture, chat and the foreground service run for the stream: from before it connects until it stops. */
     private var streamingResourcesActive = false
     private var lastObservedSelectedStreamConfig: StreamConfig? = null
 
@@ -91,16 +93,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _youtubeSetupError = MutableStateFlow<String?>(null)
     val youtubeSetupError: StateFlow<String?> = _youtubeSetupError.asStateFlow()
 
-    // OAuth callback state: emits the redirect URI when received from browser
-    private val _oauthCallback = MutableSharedFlow<Uri>(extraBufferCapacity = 1)
-    val oauthCallback = _oauthCallback.asSharedFlow()
+    // Held until a screen collects it: the redirect can arrive before the screen that started the sign-in is back.
+    private val pendingOAuthCallback = MutableStateFlow<Uri?>(null)
+
+    /** The browser's OAuth redirect, delivered once. */
+    val oauthCallback: SharedFlow<Uri> = pendingOAuthCallback
+        .filterNotNull()
+        .onEach { pendingOAuthCallback.compareAndSet(it, null) }
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed())
 
     fun clearYoutubeSetupError() {
         _youtubeSetupError.value = null
     }
 
     fun handleOAuthCallback(uri: Uri) {
-        _oauthCallback.tryEmit(uri)
+        pendingOAuthCallback.value = uri
     }
 
     val settings: StateFlow<AppSettings> = settingsRepo.settings
@@ -317,6 +324,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             result.onSuccess { (broadcastId, ingestion) ->
                 Log.d(TAG, "YouTube setup success: broadcastId=$broadcastId, rtmpUrl=${ingestion.rtmpUrl}")
+                val previousBroadcastId = currentYoutubeBroadcastId
+                val previousLiveUrl = _youtubeLiveUrl.value
                 currentYoutubeBroadcastId = broadcastId
                 _youtubeLiveUrl.value = "https://youtube.com/watch?v=$broadcastId"
                 val oauthConfig = config.copy(
@@ -324,7 +333,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     streamKey = ingestion.streamKey,
                 )
                 try {
-                    startStreamingWithConfig(oauthConfig)
+                    if (startStreamingWithConfig(oauthConfig)) {
+                        // Only a start that went ahead outdates an end still in flight.
+                        youtubeSession++
+                    } else {
+                        // A paused session from before this start is still there to resume or end.
+                        currentYoutubeBroadcastId = previousBroadcastId
+                        _youtubeLiveUrl.value = previousLiveUrl
+                        // A broadcast made for this start would stay on the account unused.
+                        if (existingBroadcastId == null) {
+                            youtubeApiClient.deleteBroadcast(broadcastId)
+                                .onFailure { Log.w(TAG, "Unused broadcast $broadcastId left: ${it.message}") }
+                            youtubeApiClient.deleteStream(ingestion.streamId)
+                                .onFailure { Log.w(TAG, "Unused stream left: ${it.message}") }
+                        }
+                    }
                 } finally {
                     _startPending.value = false
                 }
@@ -348,7 +371,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startStreamingWithConfig(config: StreamConfig) {
+    /** False when the start was refused before the engine was asked to connect. */
+    private fun startStreamingWithConfig(config: StreamConfig): Boolean {
         // Clear any stale YouTube broadcast ID when starting a non-OAuth stream,
         // to avoid the stop confirmation dialog appearing for unrelated sessions.
         if (config.authType != AuthType.YOUTUBE_OAUTH) {
@@ -359,7 +383,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         config.startValidationError()?.let { error ->
             Log.w(TAG, "Start refused: $error")
             streamingEngine.showError(error)
-            return
+            return false
         }
 
         val context = getApplication<Application>()
@@ -380,21 +404,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!audioCapture.start(context)) {
             Log.w(TAG, "Start refused: audio input did not start (mode=${audioCapture.inputMode})")
             streamingEngine.showError("音声入力の初期化に失敗したため、配信を開始できません。")
-            return
+            return false
         }
 
-        startStreamingService(context)
+        if (!startStreamingService(context)) {
+            audioCapture.stop()
+            streamingEngine.showError("アプリがバックグラウンドに移ったため、配信を開始できませんでした。アプリを開いた状態で、もう一度配信を開始してください。")
+            return false
+        }
         streamingResourcesActive = true
         lastNotificationText = null
 
         // Connect chat
-        val chatSettings = settings.value.chat
-        if (chatSettings.enabled && chatSettings.twitchChannelName.isNotBlank()) {
-            chatManager.connectTwitch(chatSettings.twitchChannelName)
-        }
+        twitchChatChannel(settings.value.chat)?.let(chatManager::connectTwitch)
 
         // Start streaming
         streamingEngine.startStreaming(config)
+        return true
     }
 
     private fun stopStreaming(endBroadcast: Boolean) {
@@ -406,12 +432,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val broadcastId = currentYoutubeBroadcastId
         if (broadcastId != null) {
             if (endBroadcast) {
+                val session = youtubeSession
+                val account = youtubeAuthManager.account.value
                 viewModelScope.launch {
-                    youtubeApiClient.transitionBroadcast(broadcastId, "complete")
-                    // A new broadcast may have started while this call was in flight; its id and URL stay.
-                    if (currentYoutubeBroadcastId == broadcastId) {
+                    val result = youtubeApiClient.transitionBroadcast(broadcastId, "complete")
+                    // A start made while this call was in flight keeps its id and URL.
+                    if (youtubeSession != session) return@launch
+                    result.onSuccess {
                         currentYoutubeBroadcastId = null
                         _youtubeLiveUrl.value = null
+                    }.onFailure { error ->
+                        Log.w(TAG, "Ending broadcast $broadcastId failed: ${error.message}")
+                        val looked = youtubeApiClient.broadcastStatus(broadcastId)
+                        if (youtubeSession != session) return@launch
+                        // Another account does not see the broadcast at all, which would read as deleted.
+                        val status = if (youtubeAuthManager.account.value == account) looked
+                            else Result.failure(IllegalStateException("account switched"))
+                        val message = endFailureMessage(status, error)
+                        if (message == null) {
+                            currentYoutubeBroadcastId = null
+                            _youtubeLiveUrl.value = null
+                        } else {
+                            // The id stays, so the picker and the broadcast list can still act on it.
+                            _youtubeSetupError.value = message
+                        }
                     }
                 }
             }
@@ -436,11 +480,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startStreamingService(context: Application) {
+    /** False when the system refuses the service. */
+    private fun startStreamingService(context: Application): Boolean {
         val intent = Intent(context, StreamingService::class.java).apply {
             action = StreamingService.ACTION_START
         }
-        context.startForegroundService(intent)
+        return try {
+            context.startForegroundService(intent)
+            true
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException (Android 12+): the app went to the background during setup.
+            Log.w(TAG, "Start refused: foreground service not allowed", e)
+            false
+        }
     }
 
     private fun stopStreamingResources(context: Application = getApplication()) {
@@ -486,15 +538,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAudioSource() {
         viewModelScope.launch {
-            val current = settings.value.audio.inputMode
-            val next = when (current) {
-                AudioInputMode.MICROPHONE -> AudioInputMode.TEST_TONE
-                AudioInputMode.TEST_TONE -> AudioInputMode.RTMP_RECEIVE
-                AudioInputMode.RTMP_RECEIVE -> AudioInputMode.MICROPHONE
-            }
-            settingsRepo.update { it.copy(audio = it.audio.copy(inputMode = next)) }
+            val next = settingsRepo.update {
+                val next = when (it.audio.inputMode) {
+                    AudioInputMode.MICROPHONE -> AudioInputMode.TEST_TONE
+                    AudioInputMode.TEST_TONE -> AudioInputMode.RTMP_RECEIVE
+                    AudioInputMode.RTMP_RECEIVE -> AudioInputMode.MICROPHONE
+                }
+                it.copy(audio = it.audio.copy(inputMode = next))
+            }.audio.inputMode
             audioCapture.inputMode = next
-            if (streamState.value.isStreaming) {
+            if (streamingResourcesActive) {
                 restartAudioCaptureForStreaming()
             }
         }
@@ -524,10 +577,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAudioInputMode(mode: AudioInputMode) {
         viewModelScope.launch {
-            val updated = settings.value.audio.copy(inputMode = mode)
-            settingsRepo.update { it.copy(audio = updated) }
+            settingsRepo.update { it.copy(audio = it.audio.copy(inputMode = mode)) }
             audioCapture.inputMode = mode
-            if (streamState.value.isStreaming) {
+            if (streamingResourcesActive) {
                 restartAudioCaptureForStreaming()
             }
         }
@@ -536,8 +588,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAudioGain(gain: Float) {
         val clamped = gain.coerceIn(0f, 4f)
         viewModelScope.launch {
-            val updated = settings.value.audio.copy(gain = clamped)
-            settingsRepo.update { it.copy(audio = updated) }
+            settingsRepo.update { it.copy(audio = it.audio.copy(gain = clamped)) }
             audioCapture.gain = clamped
         }
     }
@@ -635,7 +686,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (audioMode != previousAudioMode) {
                 audioCapture.inputMode = audioMode
-                if (streamState.value.isStreaming) {
+                if (streamingResourcesActive) {
                     restartAudioCaptureForStreaming()
                 }
             }
@@ -646,7 +697,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val videoFromRtmp = s.camera.videoSource == VideoSourceMode.RTMP_RECEIVE
         val audioFromRtmp = s.audio.inputMode == AudioInputMode.RTMP_RECEIVE
         if (videoFromRtmp) {
-            // The stream screen keeps the camera bound while live; the decoder needs the same input Surface.
+            // The stream screen keeps the camera bound while live; stop it so it does not run behind the RTMP picture.
             val provider = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(getApplication<Application>())
             provider.addListener(
                 { try { provider.get().unbindAll() } catch (_: Exception) {} },
@@ -665,17 +716,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateAudioSettings(audio: AudioSettings) {
+    fun updateAudioSettings(edit: (AudioSettings) -> AudioSettings) {
         viewModelScope.launch {
-            val previous = settings.value.audio
-            settingsRepo.update { it.copy(audio = audio) }
+            lateinit var previous: AudioSettings
+            val updated = settingsRepo.update {
+                previous = it.audio
+                it.copy(audio = edit(it.audio))
+            }.audio
 
-            audioCapture.isMuted = audio.muted
-            audioCapture.gain = audio.gain
-            audioCapture.inputMode = audio.inputMode
-            audioCapture.toneFrequencyHz = audio.toneFrequencyHz
+            audioCapture.isMuted = updated.muted
+            audioCapture.gain = updated.gain
+            audioCapture.inputMode = updated.inputMode
+            audioCapture.toneFrequencyHz = updated.toneFrequencyHz
 
-            if (streamState.value.isStreaming && previous.inputMode != audio.inputMode) {
+            if (streamingResourcesActive && previous.inputMode != updated.inputMode) {
                 restartAudioCaptureForStreaming()
             }
         }
@@ -689,7 +743,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateChatSettings(chat: ChatSettings) {
         viewModelScope.launch {
-            settingsRepo.update { it.copy(chat = chat) }
+            lateinit var previous: ChatSettings
+            val saved = settingsRepo.update {
+                previous = it.chat
+                it.copy(chat = chat)
+            }.chat
+            if (!streamingResourcesActive) return@launch
+            val channel = twitchChatChannel(saved)
+            if (channel == twitchChatChannel(previous)) return@launch
+            if (channel == null) chatManager.disconnect() else chatManager.connectTwitch(channel)
         }
     }
 
@@ -871,6 +933,27 @@ internal fun audioModeAfterVideoSourceChange(
     newSource == VideoSourceMode.CAMERA && currentAudioMode == AudioInputMode.RTMP_RECEIVE ->
         AudioInputMode.MICROPHONE
     else -> currentAudioMode
+}
+
+/** The Twitch channel whose chat a live stream shows, or null for none. */
+internal fun twitchChatChannel(chat: ChatSettings): String? =
+    chat.twitchChannelName.trim().takeIf { chat.enabled && it.isNotEmpty() }
+
+/**
+ * What to tell the user when ending a broadcast failed, given its status looked up afterwards;
+ * null when it has ended anyway (or is gone), so there is nothing left to do.
+ */
+internal fun endFailureMessage(status: Result<String?>, error: Throwable): String? {
+    val lifeCycle = status.getOrElse {
+        return "YouTube の配信枠を終了できませんでした。Settings > YouTube 配信枠で状態を確認してください。（${error.message}）"
+    }
+    return when (lifeCycle) {
+        null, "complete", "revoked" -> null
+        "live", "liveStarting" -> "YouTube の配信枠を終了できませんでした。枠は終了されずに残っています。" +
+            "Settings > YouTube 配信枠から終了してください。（${error.message}）"
+        else -> "YouTube の配信枠はライブ配信中になっていないため、終了できませんでした。" +
+            "不要なら Settings > YouTube 配信枠から削除してください。"
+    }
 }
 
 /** Selected index after removing [deletedIndex], so the selection stays on the same stream. */

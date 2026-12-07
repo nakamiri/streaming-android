@@ -33,7 +33,7 @@ class RtmpServerSession(
 ) {
     private val input = BufferedInputStream(input, 64 * 1024)
     private val output = BufferedOutputStream(output, 16 * 1024)
-    private val reader = RtmpChunkReader(this.input)
+    private val reader = RtmpChunkReader(this.input, maxPendingBytes = RtmpChunkReader.PRE_PUBLISH_MAX_PENDING_BYTES)
     private val writer = RtmpChunkWriter(this.output)
 
     private var app: String = ""
@@ -181,6 +181,7 @@ class RtmpServerSession(
                 )
                 log("publish app=$app stream=$streamName")
                 publishing = true
+                reader.maxPendingBytes = RtmpChunkReader.MAX_PENDING_BYTES
                 nalLengthSize = 4
                 listener.onPublishStart(app, streamName)
             }

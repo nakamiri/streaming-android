@@ -37,6 +37,9 @@ sealed class FlvVideoPacket {
     data class EndOfSequence(val codec: IngestVideoCodec) : FlvVideoPacket()
 
     data class Unsupported(val reason: String) : FlvVideoPacket()
+
+    /** A packet that carries nothing the decoder needs, e.g. Enhanced RTMP HDR metadata. */
+    data object Ignored : FlvVideoPacket()
 }
 
 /** Parsed body of an RTMP audio message (FLV audio tag body). */
@@ -68,6 +71,8 @@ object FlvTags {
     private const val EX_PACKET_CODED_FRAMES = 1
     private const val EX_PACKET_SEQUENCE_END = 2
     private const val EX_PACKET_CODED_FRAMES_X = 3
+    private const val EX_PACKET_METADATA = 4
+    private const val EX_PACKET_MOD_EX = 7
 
     private val START_CODE = byteArrayOf(0, 0, 0, 1)
 
@@ -111,33 +116,51 @@ object FlvTags {
         }
     }
 
-    /** Enhanced RTMP (veovera) video tag: [IsExHeader|FrameType|PacketType][FourCC]... */
+    /** Enhanced RTMP (veovera) video tag: [IsExHeader|FrameType|PacketType][ModEx...][FourCC]... */
     private fun parseEnhancedVideo(body: ByteArray, nalLengthSize: Int): FlvVideoPacket {
-        if (body.size < 5) return FlvVideoPacket.Unsupported("truncated enhanced video tag")
         val b0 = body[0].toInt() and 0xFF
         val frameType = (b0 shr 4) and 0x07
-        val packetType = b0 and 0x0F
-        val fourCc = String(body, 1, 4, Charsets.US_ASCII)
+        var packetType = b0 and 0x0F
+        var pos = 1
+        // ModEx wraps the real packet type with extra data (e.g. a nanosecond timestamp offset) we don't use.
+        while (packetType == EX_PACKET_MOD_EX) {
+            if (pos >= body.size) return FlvVideoPacket.Unsupported("truncated enhanced video tag")
+            var dataSize = (body[pos].toInt() and 0xFF) + 1
+            pos++
+            if (dataSize == 256) {
+                if (pos + 2 > body.size) return FlvVideoPacket.Unsupported("truncated enhanced video tag")
+                dataSize = (((body[pos].toInt() and 0xFF) shl 8) or (body[pos + 1].toInt() and 0xFF)) + 1
+                pos += 2
+            }
+            pos += dataSize
+            if (pos >= body.size) return FlvVideoPacket.Unsupported("truncated enhanced video tag")
+            packetType = body[pos].toInt() and 0x0F
+            pos++
+        }
+        if (packetType == EX_PACKET_METADATA) return FlvVideoPacket.Ignored
+        if (frameType == FRAME_TYPE_COMMAND) return FlvVideoPacket.Unsupported("video command frame")
+        if (pos + 4 > body.size) return FlvVideoPacket.Unsupported("truncated enhanced video tag")
+        val fourCc = String(body, pos, 4, Charsets.US_ASCII)
+        pos += 4
         val codec = when (fourCc) {
             "avc1" -> IngestVideoCodec.H264
             "hvc1" -> IngestVideoCodec.H265
             else -> return FlvVideoPacket.Unsupported("enhanced video codec $fourCc")
         }
-        if (frameType == FRAME_TYPE_COMMAND) return FlvVideoPacket.Unsupported("video command frame")
         return when (packetType) {
-            EX_PACKET_SEQUENCE_START -> parseConfigRecord(codec, body, 5)
+            EX_PACKET_SEQUENCE_START -> parseConfigRecord(codec, body, pos)
             EX_PACKET_CODED_FRAMES -> {
-                if (body.size < 8) return FlvVideoPacket.Unsupported("truncated coded frame")
+                if (body.size < pos + 3) return FlvVideoPacket.Unsupported("truncated coded frame")
                 FlvVideoPacket.Frame(
                     codec = codec,
-                    annexB = lengthPrefixedToAnnexB(body, 8, body.size, nalLengthSize),
+                    annexB = lengthPrefixedToAnnexB(body, pos + 3, body.size, nalLengthSize),
                     isKeyFrame = frameType == FRAME_TYPE_KEY,
-                    compositionTimeMs = si24(body, 5),
+                    compositionTimeMs = si24(body, pos),
                 )
             }
             EX_PACKET_CODED_FRAMES_X -> FlvVideoPacket.Frame(
                 codec = codec,
-                annexB = lengthPrefixedToAnnexB(body, 5, body.size, nalLengthSize),
+                annexB = lengthPrefixedToAnnexB(body, pos, body.size, nalLengthSize),
                 isKeyFrame = frameType == FRAME_TYPE_KEY,
                 compositionTimeMs = 0,
             )

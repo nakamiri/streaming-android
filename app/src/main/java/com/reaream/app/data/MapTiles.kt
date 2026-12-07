@@ -57,3 +57,9 @@ internal class TileCache(
         const val DEFAULT_MAX_TILES = 64
     }
 }
+
+/** Tile column for [x] on a map that repeats east-west, so the grid around ±180° stays valid. */
+internal fun wrapTileX(x: Int, zoom: Int): Int = Math.floorMod(x, 1 shl zoom)
+
+/** False above and below the Web Mercator limit (about ±85°), where the server has no tile. */
+internal fun isTileYInRange(y: Int, zoom: Int): Boolean = y in 0 until (1 shl zoom)

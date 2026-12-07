@@ -208,6 +208,7 @@ Streams 一覧から OAuth ストリームを編集 (Edit アイコン) する�
 
 `StreamEditScreen` の「アダプティブ品質」スイッチで有効化。
 `StreamingEngine` が 1 秒ごとに接続品質を判定し、POOR が 3 秒続くと映像ビットレートを 0.75 倍に下げる（下限は設定ビットレートの 40%）。解像度は変えない。
+接続品質は、RTMP では送信キュー（RootEncoder がネットワークへ書き出す前にフレームを溜める）の埋まり具合で決める。キューの 20% 以上が埋まっているか、満杯でフレームを捨てたら POOR、5% 以上なら FAIR、それ未満なら GOOD。送信キューの無い接続では、実際に送れたビットレートをエンコーダに指示中のビットレートと比べる。
 GOOD が 10 秒続くと 1.5 倍に上げ、設定ビットレートに達したら元に戻る。`StreamState.adaptiveBitrateKbps` で下げた後のビットレートを公開（UI に `▼ 3750kbps` のように表示。下げていない間は 0 で非表示）。
 
 #### 関連ファイル
@@ -290,6 +291,7 @@ ffmpeg -listen 1 -i rtmp://0.0.0.0:1935/stream/test -c copy -f null -
 #    Audio Source が Microphone のときは自動で RTMP に切り替わる
 # 2. 画面中央のパネルに表示される受信 URL を確認する
 #    既定のポートは 1935（Settings > Camera > RTMP Receive Port で変更可）
+#    ポートは入力を確定したとき（キーボードの完了、欄から離れたとき、画面を閉じたとき）に保存し、受信サーバーをそのポートで開き直す
 #    app 名とストリームキーは何でも受け付ける
 # 3. 端末と同じネットワークのホストから送信する
 ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440 -c:v libx264 -g 60 -c:a aac -f flv rtmp://<端末のIP>:1935/live/stream

@@ -26,7 +26,8 @@ class RtmpConnection(
     private val fps: Int = 30,
 ) : StreamConnection {
 
-    private var rtmpClient: RtmpClient? = null
+    @Volatile private var rtmpClient: RtmpClient? = null
+    private val sizeLock = Any()
     private var videoInfoSent = false
 
     @Volatile
@@ -80,15 +81,18 @@ class RtmpConnection(
                 override fun onNewBitrate(bitrate: Long) {}
             })
 
-            client.setVideoResolution(videoWidth, videoHeight)
+            // One lock for the size and the client, so a concurrent updateVideoParameters is not overwritten.
+            synchronized(sizeLock) {
+                rtmpClient = client
+                client.setVideoResolution(videoWidth, videoHeight)
+            }
+            videoInfoSent = false
             // onMetaData announces 30 fps unless told otherwise.
             client.setFps(fps)
             client.setAudioInfo(sampleRate, isStereo = stereo)
             // The library logs every packet it writes: over 100 lines a second at 60 fps.
             client.setLogs(false)
 
-            rtmpClient = client
-            videoInfoSent = false
             client.connect(url)
 
             continuation.invokeOnCancellation {
@@ -109,9 +113,11 @@ class RtmpConnection(
     }
 
     override fun updateVideoParameters(width: Int, height: Int, codec: VideoCodec) {
-        videoWidth = width
-        videoHeight = height
-        rtmpClient?.setVideoResolution(width, height)
+        synchronized(sizeLock) {
+            videoWidth = width
+            videoHeight = height
+            rtmpClient?.setVideoResolution(width, height)
+        }
     }
 
     override fun sendVideo(data: ByteArray, timestampUs: Long, flags: Int): Boolean {
@@ -133,12 +139,14 @@ class RtmpConnection(
 
             if (!videoInfoSent) return false // Can't send video without SPS/PPS
 
-            val buffer = ByteBuffer.wrap(data)
+            val client = rtmpClient ?: return false
             val info = MediaCodec.BufferInfo().apply {
                 set(0, data.size, timestampUs, flags)
             }
-            rtmpClient?.sendVideo(buffer, info)
-            return true
+            // The client only queues the frame; when the queue is full it counts a drop and returns.
+            val droppedBefore = client.droppedVideoFrames
+            client.sendVideo(ByteBuffer.wrap(data), info)
+            return client.droppedVideoFrames == droppedBefore
         } catch (e: Exception) {
             Log.e(TAG, "Error sending video", e)
             isConnected = false
@@ -149,17 +157,28 @@ class RtmpConnection(
     override fun sendAudio(data: ByteArray, timestampUs: Long, flags: Int): Boolean {
         if (!isConnected) return false
         try {
-            val buffer = ByteBuffer.wrap(data)
+            val client = rtmpClient ?: return false
             val info = MediaCodec.BufferInfo().apply {
                 set(0, data.size, timestampUs, flags)
             }
-            rtmpClient?.sendAudio(buffer, info)
-            return true
+            val droppedBefore = client.droppedAudioFrames
+            client.sendAudio(ByteBuffer.wrap(data), info)
+            return client.droppedAudioFrames == droppedBefore
         } catch (e: Exception) {
             Log.e(TAG, "Error sending audio", e)
             isConnected = false
             return false
         }
+    }
+
+    override fun sendStats(): SendStats? {
+        val client = rtmpClient ?: return null
+        return SendStats(
+            bytesSent = client.bytesSend,
+            droppedFrames = client.droppedVideoFrames + client.droppedAudioFrames,
+            queuedFrames = client.getItemsInCache(),
+            queueCapacity = client.cacheSize,
+        )
     }
 
     /**

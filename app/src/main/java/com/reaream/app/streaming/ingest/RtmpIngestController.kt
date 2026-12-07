@@ -82,6 +82,8 @@ class RtmpIngestController internal constructor(
     val status: StateFlow<RtmpIngestStatus> = _status.asStateFlow()
 
     private var server: RtmpIngestServerHandle? = null
+    /** Bumped by [stop]; calls from an older server are dropped. */
+    private var generation = 0
     private var ticker: ScheduledExecutorService? = null
     private var port = IngestAddresses.DEFAULT_PORT
     private var decodeVideo = false
@@ -140,7 +142,8 @@ class RtmpIngestController internal constructor(
         this.decodeVideo = decodeVideo
         this.decodeAudio = decodeAudio
         _status.value = RtmpIngestStatus(phase = RtmpIngestStatus.Phase.WAITING, port = clamped, urls = currentUrls())
-        val newServer = serverFactory(clamped, this, this)
+        val scope = ServerScope(generation)
+        val newServer = serverFactory(clamped, scope, scope)
         server = newServer
         newServer.start()
         if (autoTick) {
@@ -152,6 +155,7 @@ class RtmpIngestController internal constructor(
 
     @Synchronized
     fun stop() {
+        generation++
         ticker?.shutdownNow()
         ticker = null
         server?.stop()
@@ -240,7 +244,7 @@ class RtmpIngestController internal constructor(
                     ),
                 )
             }
-            is FlvVideoPacket.EndOfSequence -> Unit
+            is FlvVideoPacket.EndOfSequence, FlvVideoPacket.Ignored -> Unit
             is FlvVideoPacket.Unsupported -> reportUnsupported("映像", packet.reason)
         }
     }
@@ -275,6 +279,28 @@ class RtmpIngestController internal constructor(
                 receivedFps = 0,
             )
         }
+    }
+
+    /** A stopped server's session thread can still be waiting on this lock with a callback in hand. */
+    private inner class ServerScope(private val generation: Int) : RtmpPublishListener, RtmpIngestServer.Callbacks {
+        private val controller get() = this@RtmpIngestController
+
+        private inline fun ifCurrent(call: RtmpIngestController.() -> Unit) {
+            synchronized(controller) {
+                if (generation == controller.generation) controller.call()
+            }
+        }
+
+        override fun onListening(port: Int) = ifCurrent { onListening(port) }
+        override fun onClientConnected(remoteAddress: String) = ifCurrent { onClientConnected(remoteAddress) }
+        override fun onClientDisconnected(remoteAddress: String, error: String?) =
+            ifCurrent { onClientDisconnected(remoteAddress, error) }
+        override fun onServerError(message: String) = ifCurrent { onServerError(message) }
+        override fun onPublishStart(app: String, streamName: String) = ifCurrent { onPublishStart(app, streamName) }
+        override fun onMetadata(metadata: StreamMetadata) = ifCurrent { onMetadata(metadata) }
+        override fun onVideo(packet: FlvVideoPacket, timestampMs: Long) = ifCurrent { onVideo(packet, timestampMs) }
+        override fun onAudio(packet: FlvAudioPacket, timestampMs: Long) = ifCurrent { onAudio(packet, timestampMs) }
+        override fun onPublishStop() = ifCurrent { onPublishStop() }
     }
 
     // --- internals ---

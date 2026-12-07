@@ -59,12 +59,13 @@ class RtmpIngestServer internal constructor(
     override fun start() {
         if (running) return
         running = true
-        val socket = try {
-            openServerSocket().apply {
-                reuseAddress = true
-                bind(InetSocketAddress(port))
-            }
+        var socket: ServerSocket? = null
+        try {
+            socket = openServerSocket()
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress(port))
         } catch (e: IOException) {
+            closeQuietly(socket)
             running = false
             callbacks.onServerError("ポート $port で待ち受けできません: ${e.message}")
             return

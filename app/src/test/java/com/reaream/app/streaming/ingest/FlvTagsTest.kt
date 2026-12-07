@@ -86,6 +86,35 @@ class FlvTagsTest {
     }
 
     @Test
+    fun `enhanced RTMP metadata is ignored, not reported as unsupported`() {
+        // OBS sends colour info for HEVC HDR as an AMF "colorInfo" object.
+        val metadata = byteArrayOf(0x94.toByte()) + "hvc1".toByteArray() + Amf0.encode("colorInfo", mapOf("x" to 1.0))
+
+        assertEquals(FlvVideoPacket.Ignored, FlvTags.parseVideo(metadata))
+    }
+
+    @Test
+    fun `enhanced RTMP ModEx wrapper is skipped to the packet inside`() {
+        val idr = byteArrayOf(0x26, 0x01, 0x55)
+        // ModEx with 3 bytes of TimestampOffsetNano, wrapping CodedFrames (modExType 0, packetType 1).
+        val modEx = byteArrayOf(0x97.toByte(), 2, 0, 0, 0x10, 0x01)
+        val body = modEx + "hvc1".toByteArray() + byteArrayOf(0, 0, 0x21) + lengthPrefixed(idr)
+
+        val frame = FlvTags.parseVideo(body) as FlvVideoPacket.Frame
+
+        assertEquals(IngestVideoCodec.H265, frame.codec)
+        assertTrue(frame.isKeyFrame)
+        assertEquals(33, frame.compositionTimeMs)
+        assertArrayEquals(startCode + idr, frame.annexB)
+    }
+
+    @Test
+    fun `truncated ModEx wrapper is unsupported`() {
+        assertTrue(FlvTags.parseVideo(byteArrayOf(0x97.toByte(), 5, 0, 0)) is FlvVideoPacket.Unsupported)
+        assertTrue(FlvTags.parseVideo(byteArrayOf(0x97.toByte(), 0xFF.toByte(), 0)) is FlvVideoPacket.Unsupported)
+    }
+
+    @Test
     fun `unknown codecs are reported as unsupported`() {
         assertTrue(FlvTags.parseVideo(byteArrayOf(0x12, 0, 0, 0, 0)) is FlvVideoPacket.Unsupported)
         val av1 = byteArrayOf(0x90.toByte()) + "av01".toByteArray()
