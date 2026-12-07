@@ -242,6 +242,9 @@ class StreamingEngine {
         applyThermalMitigation()
     }
 
+    /** The capture limit only applies to the camera, so it is worked out again when the video source changes. */
+    fun onVideoSourceChanged() = applyThermalMitigation()
+
     private fun applyThermalMitigation() {
         val enabled = thermalMitigationEnabled
         val level = thermalPolicy.level

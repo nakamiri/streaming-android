@@ -207,7 +207,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 stopStreaming(endBroadcast = false)
             }
-        } else {
+        } else if (!_startPending.value) {
+            // A second tap during the YouTube setup would run it twice and could create a second broadcast.
             startStreaming()
         }
     }
@@ -396,8 +397,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (endBroadcast) {
                 viewModelScope.launch {
                     youtubeApiClient.transitionBroadcast(broadcastId, "complete")
-                    currentYoutubeBroadcastId = null
-                    _youtubeLiveUrl.value = null
+                    // A new broadcast may have started while this call was in flight; its id and URL stay.
+                    if (currentYoutubeBroadcastId == broadcastId) {
+                        currentYoutubeBroadcastId = null
+                        _youtubeLiveUrl.value = null
+                    }
                 }
             }
             // If not ending, keep broadcastId so user can reconnect via the picker
@@ -623,6 +627,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         streamingEngine.glPipeline.setExternalSourceMode(videoFromRtmp)
+        // Queued behind the mode change, which the pipeline applies on its own thread.
+        streamingEngine.glPipeline.glExecutor.execute { streamingEngine.onVideoSourceChanged() }
         val port = s.camera.rtmpReceivePort
         viewModelScope.launch(ingestDispatcher) {
             if (videoFromRtmp || audioFromRtmp) {

@@ -7,7 +7,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reaream.app.data.model.StreamConfig
-import com.reaream.app.data.model.AuthType
 import com.reaream.app.data.model.VideoSourceMode
 import com.reaream.app.ui.settings.*
 import com.reaream.app.ui.stream.CameraBinding
@@ -54,7 +53,7 @@ fun ReareamApp(
     val live = streamState.isStreaming || streamState.isConnecting
     val startPending by viewModel.startPending.collectAsStateWithLifecycle()
     // Ending a YouTube broadcast needs the account that started it.
-    val youtubeAccountLocked = (live || startPending) && settings.currentStream.authType == AuthType.YOUTUBE_OAUTH
+    val youtubeAccountLocked = startPending || (live && youtubeLiveUrl != null)
     val cameraIsSource = settings.camera.videoSource != VideoSourceMode.RTMP_RECEIVE
     var cameraSwitchedOnInSettings by rememberSaveable { mutableStateOf(false) }
     var lastCameraIsSource by rememberSaveable { mutableStateOf(cameraIsSource) }

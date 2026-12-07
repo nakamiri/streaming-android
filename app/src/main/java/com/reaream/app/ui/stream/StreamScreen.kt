@@ -1033,18 +1033,21 @@ fun CameraBinding(
         fun screenStarted() = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
         // Recomposition stops with the activity, so in the background a thermal limit goes straight to the bound camera.
         var backgroundFpsLimit = 0
+        var backgroundFpsDirect = false
         fun applyBackgroundFpsLimit(limit: Int) {
             if (limit == backgroundFpsLimit) return
             backgroundFpsLimit = limit
             setBoundCameraFpsRange(cameraInstance ?: return, directFpsRange(limit))
+            backgroundFpsDirect = true
         }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             // A destroyed activity must not leave the camera running behind it.
             val destroyed = event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY
             streamCameraLifecycle.update(screenStarted(), live && !destroyed)
             // Back on screen the camera is bound again with the limit, which the direct option would override.
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_START && backgroundFpsLimit != 0) {
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START && backgroundFpsDirect) {
                 backgroundFpsLimit = 0
+                backgroundFpsDirect = false
                 cameraInstance?.let { setBoundCameraFpsRange(it, null) }
             }
         }
