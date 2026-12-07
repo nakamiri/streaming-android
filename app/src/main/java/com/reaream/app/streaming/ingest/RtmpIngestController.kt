@@ -244,7 +244,7 @@ class RtmpIngestController internal constructor(
                     ),
                 )
             }
-            is FlvVideoPacket.EndOfSequence -> Unit
+            is FlvVideoPacket.EndOfSequence, FlvVideoPacket.Ignored -> Unit
             is FlvVideoPacket.Unsupported -> reportUnsupported("映像", packet.reason)
         }
     }

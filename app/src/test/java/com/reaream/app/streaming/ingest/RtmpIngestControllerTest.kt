@@ -648,4 +648,14 @@ class RtmpIngestControllerTest {
         assertEquals(Phase.RECEIVING, status.phase)
         assertEquals("192.168.43.21", status.clientAddress)
     }
+
+    @Test
+    fun `ignored video packets show no error`() {
+        controller.start(1935, decodeVideo = true, decodeAudio = true)
+        publish()
+
+        controller.onVideo(FlvVideoPacket.Ignored, 0)
+
+        assertNull(status.error)
+    }
 }
