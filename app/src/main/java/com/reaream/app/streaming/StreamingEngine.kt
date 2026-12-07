@@ -503,6 +503,9 @@ class StreamingEngine {
                                         videoFramesSentThisSecond.incrementAndGet()
                                     } else {
                                         videoFramesDroppedThisSecond.incrementAndGet()
+                                        // Frames after a lost one cannot be decoded, so hold them back until a key frame.
+                                        videoNeedsKeyFrame = true
+                                        requestVideoSyncFrame(encoder)
                                     }
                                 }
                             }
@@ -959,7 +962,8 @@ class StreamingEngine {
         private const val THERMAL_PREVIEW_FPS_WHILE_ENCODING = 15
         private const val KEY_FRAME_INTERVAL_SECONDS = 2
         private const val THERMAL_RELEASE_HOLD_NS = 60_000_000_000L
-        private const val SYNC_FRAME_REQUEST_INTERVAL_NS = 500_000_000L
+        // Key frames are large; asking for them faster would add to the congestion that dropped the frame.
+        private const val SYNC_FRAME_REQUEST_INTERVAL_NS = 1_000_000_000L
         private const val AUDIO_LEVEL_INTERVAL_NS = 100_000_000L
         private const val AUDIO_SAMPLE_RATE = 44_100
         private const val AUDIO_PCM_BYTES_PER_SAMPLE = 2
