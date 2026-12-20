@@ -300,6 +300,11 @@ ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency
 
 # 受信・デコードのログ
 adb logcat -d -s "RtmpIngest:*" "RtmpIngestDecoder:*"
+
+# 受信した音声が途切れたとき
+# 受信した音声が 1 秒より長く届かないと、配信には無音を入れる（「Source audio stalled」）
+# 遅れて届いた音声が実時間より 0.1 秒以上先に進むと、少しずつ間引いて追いつく（「Source audio ... ahead」）
+adb logcat -d -s "AudioCapture:*"
 ```
 
 #### DJI カメラの操作（Settings > DJI カメラ）

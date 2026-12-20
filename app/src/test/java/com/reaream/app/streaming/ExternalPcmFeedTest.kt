@@ -122,6 +122,64 @@ class ExternalPcmFeedTest {
     }
 
     @Test
+    fun `a Wi-Fi pause followed by a burst leaves no hole with the default pacer`() {
+        val logs = mutableListOf<String>()
+        val defaultFeed = ExternalPcmFeed(
+            sampleRate = sampleRate,
+            pacer = ExternalAudioPacer(sampleRate = sampleRate),
+            nanoTime = { nowNs },
+            isMuted = { false },
+            gain = { 1f },
+            onAudioData = { pcm, ts, input, output -> emitted += Emitted(pcm, ts, input, output) },
+            log = { logs += it },
+        )
+        defaultFeed.start()
+        // 10 s of 20 ms buffers, with a 400 ms pause every 2 s whose audio then arrives at once.
+        repeat(5) {
+            repeat(80) {
+                advanceMs(20)
+                defaultFeed.push(pcm(882))
+                defaultFeed.fillSilence()
+            }
+            repeat(20) {
+                advanceMs(20)
+                defaultFeed.fillSilence()
+            }
+            defaultFeed.push(pcm(882 * 20))
+        }
+
+        assertTrue(emitted.none { e -> e.pcm.all { it == 0.toByte() } })
+        assertEquals(sampleRate * 10L * 4, emitted.sumOf { it.pcm.size.toLong() })
+        assertTrue(logs.toString(), logs.isEmpty())
+    }
+
+    @Test
+    fun `stalls and trimming are logged once each`() {
+        val logs = mutableListOf<String>()
+        val loggingFeed = ExternalPcmFeed(
+            sampleRate = sampleRate,
+            pacer = ExternalAudioPacer(sampleRate = sampleRate, maxLagNs = 300_000_000L),
+            nanoTime = { nowNs },
+            isMuted = { false },
+            gain = { 1f },
+            onAudioData = { pcm, ts, input, output -> emitted += Emitted(pcm, ts, input, output) },
+            log = { logs += it },
+        )
+        loggingFeed.start()
+        advanceMs(410)
+        loggingFeed.fillSilence()
+        loggingFeed.fillSilence()
+        assertEquals(listOf("Source audio stalled: inserted 310 ms of silence"), logs)
+
+        // The stalled 400 ms arrive at once, on top of the silence: 300 ms ahead of real time.
+        loggingFeed.push(pcm(17_640))
+        loggingFeed.push(pcm(1_024))
+        loggingFeed.push(pcm(1_024))
+        assertEquals(2, logs.size)
+        assertTrue(logs[1], logs[1].startsWith("Source audio 300 ms ahead"))
+    }
+
+    @Test
     fun `a long stall is filled one second at a time`() {
         feed.start()
         advanceMs(10_000)
