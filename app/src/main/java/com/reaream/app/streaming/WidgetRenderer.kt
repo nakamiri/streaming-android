@@ -41,6 +41,7 @@ class WidgetRenderer {
     // to limit blending to only the regions that actually have pixels.
     private val dirtyRect = Rect()
     private val mapClipPath = Path()
+    private val mapSrcRect = Rect()
 
     private var cachedClockPattern: String? = null
     private var cachedClockFormatter: SimpleDateFormat? = null
@@ -250,7 +251,7 @@ class WidgetRenderer {
         landscape: Boolean,
         mapBitmap: Bitmap,
     ): PixelRect {
-        val mapSize = (config.sizeDp * screenDensity).toInt().coerceIn(50, minOf(width, height))
+        val mapSize = config.sizePx(screenDensity).coerceIn(50, minOf(width, height))
 
         val x = (config.xFor(landscape) * width).coerceIn(0f, (width - mapSize).coerceAtLeast(0).toFloat())
         val y = (config.yFor(landscape) * height).coerceIn(0f, (height - mapSize).coerceAtLeast(0).toFloat())
@@ -261,7 +262,7 @@ class WidgetRenderer {
         mapClipPath.addRoundRect(dst, corner, corner, Path.Direction.CW)
         canvas.save()
         canvas.clipPath(mapClipPath)
-        canvas.drawBitmap(mapBitmap, null, dst, null)
+        canvas.drawBitmap(mapBitmap, centeredSquare(mapBitmap, mapSize), dst, null)
         canvas.restore()
         borderPaint.strokeWidth = MAP_WIDGET_BORDER_DP * screenDensity
         canvas.drawRoundRect(dst, corner, corner, borderPaint)
@@ -269,6 +270,14 @@ class WidgetRenderer {
         val drawn = PixelRect(dst.left.toInt(), dst.top.toInt(), dst.right.toInt() + 1, dst.bottom.toInt() + 1)
         dirtyRect.union(drawn.left, drawn.top, drawn.right, drawn.bottom)
         return drawn
+    }
+
+    // The map is composed at the widget's size; a frame too small for it shows the middle unscaled.
+    private fun centeredSquare(bitmap: Bitmap, size: Int): Rect? {
+        if (bitmap.width <= size || bitmap.height <= size) return null
+        mapSrcRect.set(0, 0, size, size)
+        mapSrcRect.offset((bitmap.width - size) / 2, (bitmap.height - size) / 2)
+        return mapSrcRect
     }
 
     private fun drawTextWidget(

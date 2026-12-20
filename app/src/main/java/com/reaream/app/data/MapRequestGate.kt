@@ -2,12 +2,13 @@ package com.reaream.app.data
 
 import kotlin.math.min
 
-/** What the map widget should show: centre, zoom and whether the marker is drawn. */
+/** What the map widget should show: centre, zoom, whether the marker is drawn, and the side in pixels. */
 internal data class MapRequest(
     val latitude: Double,
     val longitude: Double,
     val zoom: Int,
     val showMarker: Boolean,
+    val sizePx: Int,
 )
 
 internal sealed interface MapNext {
@@ -75,6 +76,7 @@ internal class MapRequestGate {
     private fun isDifferentMap(request: MapRequest): Boolean {
         val shown = last ?: return true
         if (shown.zoom != request.zoom || shown.showMarker != request.showMarker) return true
+        if (shown.sizePx != request.sizePx) return true
         val moved = distanceMeters(shown.latitude, shown.longitude, request.latitude, request.longitude)
         return moved >= MIN_MOVE_M
     }

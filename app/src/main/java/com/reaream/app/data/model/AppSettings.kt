@@ -198,6 +198,9 @@ data class MapWidgetConfig(
     fun yFor(landscape: Boolean): Float = if (landscape) landscapeY else y
     fun withPosition(landscape: Boolean, x: Float, y: Float): MapWidgetConfig =
         if (landscape) copy(landscapeX = x, landscapeY = y) else copy(x = x, y = y)
+
+    /** Side of the map in stream pixels; the map image is composed at exactly this size. */
+    fun sizePx(density: Float): Int = (sizeDp * density).toInt().coerceAtLeast(1)
 }
 
 

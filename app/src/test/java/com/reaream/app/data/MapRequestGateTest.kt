@@ -8,11 +8,17 @@ class MapRequestGateTest {
 
     private val gate = MapRequestGate()
 
-    private fun request(northM: Double = 0.0, zoom: Int = 15, showMarker: Boolean = true) = MapRequest(
+    private fun request(
+        northM: Double = 0.0,
+        zoom: Int = 15,
+        showMarker: Boolean = true,
+        sizePx: Int = 315,
+    ) = MapRequest(
         latitude = 35.6814 + northM / 111_194.93,
         longitude = 139.7670,
         zoom = zoom,
         showMarker = showMarker,
+        sizePx = sizePx,
     )
 
     @Test
@@ -40,6 +46,14 @@ class MapRequestGateTest {
 
         val markerOff = request(northM = 31.0, zoom = 16, showMarker = false)
         assertEquals(markerOff, gate.offer(markerOff))
+    }
+
+    @Test
+    fun `size change is fetched`() {
+        gate.offer(request())
+        gate.finished(complete = true)
+
+        assertEquals(request(sizePx = 420), gate.offer(request(sizePx = 420)))
     }
 
     @Test
