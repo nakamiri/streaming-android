@@ -350,7 +350,8 @@ class RtmpReceiveRestreamTest {
             }
             fail("decoder did not finish")
         } finally {
-            codec.stop()
+            // A codec that already failed throws here too, which would hide the failure above.
+            runCatching { codec.stop() }
             codec.release()
         }
     }
