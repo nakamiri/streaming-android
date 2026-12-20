@@ -185,10 +185,12 @@ class IngestSupportTest {
     fun `audio pacer fills silence only after a real gap`() {
         val pacer = ExternalAudioPacer(sampleRate = 44_100)
 
-        assertEquals(0L, pacer.silenceFramesNeeded(elapsedNs = 200_000_000L, framesCaptured = 0))
-        // 1 s elapsed, nothing received: fill up to 100 ms behind real time.
-        assertEquals(39_690L, pacer.silenceFramesNeeded(elapsedNs = 1_000_000_000L, framesCaptured = 0))
-        assertEquals(0L, pacer.silenceFramesNeeded(elapsedNs = 1_000_000_000L, framesCaptured = 39_690))
+        // A Wi-Fi pause of several hundred ms is waited out.
+        assertEquals(0L, pacer.silenceFramesNeeded(elapsedNs = 900_000_000L, framesCaptured = 0))
+        assertEquals(0L, pacer.silenceFramesNeeded(elapsedNs = 1_000_000_000L, framesCaptured = 0))
+        // 1.5 s elapsed, nothing received: fill up to 100 ms behind real time.
+        assertEquals(61_740L, pacer.silenceFramesNeeded(elapsedNs = 1_500_000_000L, framesCaptured = 0))
+        assertEquals(0L, pacer.silenceFramesNeeded(elapsedNs = 1_500_000_000L, framesCaptured = 61_740))
     }
 
     @Test

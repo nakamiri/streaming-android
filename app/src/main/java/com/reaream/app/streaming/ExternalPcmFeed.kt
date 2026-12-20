@@ -21,12 +21,15 @@ internal class ExternalPcmFeed(
     private val gain: () -> Float,
     private val onAudioData: (pcm: ByteArray, timestampUs: Long, inputLevel: Float, outputLevel: Float) -> Unit,
     private val maxSilenceFrames: Long = sampleRate.toLong(),
+    private val log: (String) -> Unit = {},
 ) {
     private val lock = Any()
     private var active = false
     private var framesEmitted = 0L
     private var startNs = 0L
     private var outputChannels = 2
+    // Logged once per run of trimmed input, not once per buffer.
+    private var trimming = false
 
     val isActive: Boolean
         get() = synchronized(lock) { active }
@@ -38,6 +41,7 @@ internal class ExternalPcmFeed(
             this.outputChannels = outputChannels
             active = true
             framesEmitted = 0L
+            trimming = false
             startNs = nanoTime()
         }
     }
@@ -54,7 +58,12 @@ internal class ExternalPcmFeed(
         synchronized(lock) {
             if (!active) return
             val frames = size / INPUT_BYTES_PER_FRAME
-            val drop = pacer.framesToDrop(nanoTime() - startNs, framesEmitted, frames)
+            val elapsedNs = nanoTime() - startNs
+            val drop = pacer.framesToDrop(elapsedNs, framesEmitted, frames)
+            if (drop > 0 && !trimming) {
+                log("Source audio ${(framesEmitted * MICROS_PER_SECOND / sampleRate - elapsedNs / 1000) / 1000} ms ahead: trimming it")
+            }
+            trimming = drop > 0
             if (drop >= frames) return
             val input = if (drop > 0) dropFramesEvenly(pcm, frames, INPUT_BYTES_PER_FRAME, drop) else pcm
             val inputSize = (frames - drop) * INPUT_BYTES_PER_FRAME
@@ -73,7 +82,9 @@ internal class ExternalPcmFeed(
             if (!active) return
             val frames = pacer.silenceFramesNeeded(nanoTime() - startNs, framesEmitted)
             if (frames > 0) {
-                val bytes = (frames.coerceAtMost(maxSilenceFrames) * 2 * outputChannels).toInt()
+                val filled = frames.coerceAtMost(maxSilenceFrames)
+                log("Source audio stalled: inserted ${filled * 1000 / sampleRate} ms of silence")
+                val bytes = (filled * 2 * outputChannels).toInt()
                 emitLocked(ByteArray(bytes), bytes)
             }
         }

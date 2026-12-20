@@ -212,7 +212,8 @@ internal fun encoderOrientationForSource(width: Int, height: Int): Int =
  */
 class ExternalAudioPacer(
     private val sampleRate: Int = 44_100,
-    private val maxLagNs: Long = 300_000_000L,
+    // A Wi-Fi camera's audio can pause for several hundred ms and then arrive in a burst; filling sooner cuts a hole in it.
+    private val maxLagNs: Long = 1_000_000_000L,
     private val targetLagNs: Long = 100_000_000L,
     private val maxLeadNs: Long = 500_000_000L,
     private val targetLeadNs: Long = 100_000_000L,

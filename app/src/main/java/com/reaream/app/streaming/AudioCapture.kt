@@ -53,6 +53,7 @@ class AudioCapture(
         gain = { gain },
         onAudioData = onAudioData,
         maxSilenceFrames = MAX_SILENCE_FRAMES,
+        log = { Log.i(TAG, it) },
     )
 
     fun start(context: android.content.Context): Boolean {
