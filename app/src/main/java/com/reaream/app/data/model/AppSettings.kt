@@ -6,6 +6,7 @@ import com.reaream.app.dji.DjiModel
 import com.reaream.app.dji.DjiResolution
 import com.reaream.app.dji.DjiVideoCodec
 import kotlinx.serialization.Serializable
+import kotlin.math.roundToInt
 
 @Serializable
 data class AppSettings(
@@ -198,6 +199,9 @@ data class MapWidgetConfig(
     fun yFor(landscape: Boolean): Float = if (landscape) landscapeY else y
     fun withPosition(landscape: Boolean, x: Float, y: Float): MapWidgetConfig =
         if (landscape) copy(landscapeX = x, landscapeY = y) else copy(x = x, y = y)
+
+    /** Side of the map in stream pixels, rounded as Compose rounds `sizeDp.dp`, so the preview shows it unscaled. */
+    fun sizePx(density: Float): Int = (sizeDp * density).roundToInt().coerceAtLeast(1)
 }
 
 

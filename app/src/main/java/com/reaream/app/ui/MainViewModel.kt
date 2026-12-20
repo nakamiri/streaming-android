@@ -2,6 +2,7 @@ package com.reaream.app.ui
 
 import android.app.Application
 import android.content.Intent
+import android.location.Location
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -180,10 +181,10 @@ class MainViewModel internal constructor(
                     locationProvider.stopUpdates()
                 }
 
-                // Re-fetch map when zoom or marker settings change
+                // Re-fetch map when zoom, marker or size settings change
                 val loc = locationProvider.location.value
                 if (loc != null && s.widgets.mapWidget.enabled) {
-                    mapTileProvider.updateLocation(loc, s.widgets.mapWidget.zoom, s.widgets.mapWidget.showMarker)
+                    requestMap(loc, s.widgets.mapWidget)
                 }
             }
         }
@@ -192,8 +193,7 @@ class MainViewModel internal constructor(
                 streamingEngine.widgetRenderer.currentLocation.set(loc)
                 if (loc != null) {
                     // The widgets in effect, not the saved ones: a layout edit previews its zoom here.
-                    val mapConfig = streamingEngine.widgetSettingsRef.get().mapWidget
-                    mapTileProvider.updateLocation(loc, mapConfig.zoom, mapConfig.showMarker)
+                    requestMap(loc, streamingEngine.widgetSettingsRef.get().mapWidget)
                 }
             }
         }
@@ -850,8 +850,21 @@ class MainViewModel internal constructor(
         streamingEngine.widgetSettingsRef.set(widgets)
         val loc = locationProvider.location.value
         if (loc != null && widgets.mapWidget.enabled) {
-            mapTileProvider.updateLocation(loc, widgets.mapWidget.zoom, widgets.mapWidget.showMarker)
+            requestMap(loc, widgets.mapWidget)
         }
+    }
+
+    /** Sets the density widgets are drawn at in the stream; the map is composed again at the new pixel size. */
+    fun setWidgetDensity(density: Float) {
+        streamingEngine.widgetRenderer.screenDensity = density
+        val loc = locationProvider.location.value
+        val mapConfig = streamingEngine.widgetSettingsRef.get().mapWidget
+        if (loc != null && mapConfig.enabled) requestMap(loc, mapConfig)
+    }
+
+    private fun requestMap(location: Location, mapConfig: MapWidgetConfig) {
+        val sizePx = mapConfig.sizePx(streamingEngine.widgetRenderer.screenDensity)
+        mapTileProvider.updateLocation(location, mapConfig.zoom, mapConfig.showMarker, sizePx)
     }
 
     override fun onCleared() {

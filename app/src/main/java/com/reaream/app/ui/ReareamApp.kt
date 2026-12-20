@@ -121,7 +121,7 @@ fun ReareamApp(
                 onUpdateWidgets = viewModel::updateWidgetSettings,
                 onPreviewWidgets = viewModel::previewWidgetSettings,
                 onRecheckPermission = { viewModel.locationProvider.recheckPermission() },
-                onSetDensity = { viewModel.streamingEngine.widgetRenderer.screenDensity = it },
+                onSetDensity = viewModel::setWidgetDensity,
                 youtubeSetupError = youtubeSetupError,
                 onClearYoutubeError = { viewModel.clearYoutubeSetupError() },
                 youtubeLiveUrl = youtubeLiveUrl,

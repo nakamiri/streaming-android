@@ -23,8 +23,9 @@ class MapTileProvider {
 
     private val gate = MapRequestGate()
 
-    fun updateLocation(location: Location, zoom: Int, showMarker: Boolean = true) {
-        gate.offer(MapRequest(location.latitude, location.longitude, zoom, showMarker))?.let(::fetch)
+    /** Requests a [sizePx] square map centred on [location], one tile pixel per output pixel. */
+    fun updateLocation(location: Location, zoom: Int, showMarker: Boolean, sizePx: Int) {
+        gate.offer(MapRequest(location.latitude, location.longitude, zoom, showMarker, sizePx))?.let(::fetch)
     }
 
     private fun fetch(first: MapRequest) {
@@ -32,7 +33,7 @@ class MapTileProvider {
             var request: MapRequest? = first
             while (request != null) {
                 val map = try {
-                    fetchTileWithMarker(request.latitude, request.longitude, request.zoom, request.showMarker)
+                    composeMap(request)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to fetch map tile", e)
                     null
@@ -63,61 +64,42 @@ class MapTileProvider {
 
     private class ComposedMap(val bitmap: Bitmap, val complete: Boolean)
 
-    private fun fetchTileWithMarker(lat: Double, lng: Double, zoom: Int, showMarker: Boolean = true): ComposedMap {
-        // Calculate tile coordinates
-        val tileX = lngToTileX(lng, zoom)
-        val tileY = latToTileY(lat, zoom)
-
-        // Fetch 3x3 grid of tiles for better coverage
-        val combinedSize = 256 * 3
-        val combined = Bitmap.createBitmap(combinedSize, combinedSize, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(combined)
+    private fun composeMap(request: MapRequest): ComposedMap {
+        val layout = layoutMap(
+            tileX = lngToTileXFrac(request.longitude, request.zoom),
+            tileY = latToTileYFrac(request.latitude, request.zoom),
+            zoom = request.zoom,
+            sizePx = request.sizePx,
+        )
+        val map = Bitmap.createBitmap(request.sizePx, request.sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(map)
         var complete = true
 
         val missingPaint = Paint().apply { color = Color.LTGRAY }
-        for (dy in -1..1) {
-            for (dx in -1..1) {
-                val tx = wrapTileX(tileX + dx, zoom)
-                val ty = tileY + dy
-                val left = ((dx + 1) * 256).toFloat()
-                val top = ((dy + 1) * 256).toFloat()
-                // Past the pole there is no tile to download: the gray square is the final picture.
-                if (!isTileYInRange(ty, zoom)) {
-                    canvas.drawRect(left, top, left + 256, top + 256, missingPaint)
-                    continue
-                }
-                try {
-                    val tile = fetchTile(tx, ty, zoom)
-                    canvas.drawBitmap(tile, left, top, null)
-                    if (tile != combined) tile.recycle()
-                } catch (e: Exception) {
-                    complete = false
-                    canvas.drawRect(left, top, left + 256, top + 256, missingPaint)
-                }
+        for (placement in layout.tiles) {
+            val left = placement.left.toFloat()
+            val top = placement.top.toFloat()
+            // Past the pole there is no tile to download: the gray square is the final picture.
+            val key = placement.key
+            if (key == null) {
+                canvas.drawRect(left, top, left + TILE_SIZE_PX, top + TILE_SIZE_PX, missingPaint)
+                continue
+            }
+            try {
+                val tile = fetchTile(key)
+                canvas.drawBitmap(tile, left, top, null)
+                tile.recycle()
+            } catch (e: Exception) {
+                complete = false
+                canvas.drawRect(left, top, left + TILE_SIZE_PX, top + TILE_SIZE_PX, missingPaint)
             }
         }
 
-        // Calculate pixel position of the marker within the 3x3 grid
-        val fracX = lngToTileXFrac(lng, zoom) - tileX
-        val fracY = latToTileYFrac(lat, zoom) - tileY
-        val markerX = ((fracX + 1) * 256).toFloat() // +1 for the offset of center tile
-        val markerY = ((fracY + 1) * 256).toFloat()
-
-        // Draw marker if enabled
-        if (showMarker) drawMarker(canvas, markerX, markerY)
-
-        // Crop to center portion (the visible map area)
-        val cropSize = 256 * 2
-        val cropX = (combinedSize - cropSize) / 2
-        val cropY = (combinedSize - cropSize) / 2
-        val cropped = Bitmap.createBitmap(combined, cropX, cropY, cropSize, cropSize)
-        if (cropped != combined) combined.recycle()
-
-        return ComposedMap(cropped, complete)
+        if (request.showMarker) drawMarker(canvas, layout.markerX, layout.markerY)
+        return ComposedMap(map, complete)
     }
 
-    private fun fetchTile(x: Int, y: Int, zoom: Int): Bitmap {
-        val key = TileKey(zoom, x, y)
+    private fun fetchTile(key: TileKey): Bitmap {
         val bytes = tiles.get(key)
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         if (bitmap == null) {
